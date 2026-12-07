@@ -38,6 +38,13 @@ Admin endpoints do not exist on port `3480` (all `/admin*` requests on `3480` re
 - Automatically checks the running Node.js version against `nodejs.org/dist/index.json` security releases and any npm dependencies against `api.osv.dev` every 12 hours (or via **Scan CVEs Now**).
 - When an update is advised, enable **Maintenance Mode** (`503` on port `3480`, allowing phones to queue changes offline), rebuild with `docker compose build --pull --no-cache && docker compose up -d`, and resume sync.
 
+### Prebuilt Image via GitHub Actions (GHCR)
+This repository includes `.github/workflows/docker-server.yml`, which automatically runs the server tests and builds multi-architecture (`linux/amd64`, `linux/arm64`) Docker images published to GitHub Container Registry on pushes to `main`/`master`, version tags (`v*.*.*`), weekly security rebuilds, or manual runs:
+```bash
+docker pull ghcr.io/<your-github-username>/hearthstead-sync:latest
+```
+In Unraid's `my-hearthstead.xml` template or `docker-compose.yml`, you can point the container repository directly at `ghcr.io/<your-github-username>/hearthstead-sync:latest` instead of building locally.
+
 ## Tests
 ```bash
 node --test server/test/server.test.js

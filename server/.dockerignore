@@ -1,0 +1,10 @@
+.env
+.env.*
+data/
+test/
+unraid/
+README.md
+docker-compose.yml
+.git/
+node_modules/
+*.log

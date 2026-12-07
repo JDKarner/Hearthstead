@@ -6,6 +6,8 @@ import com.example.data.model.HouseFloor
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyCategory
+import com.example.data.model.SupplyItemEntity
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.model.ToddlerChoreEntity
@@ -1784,6 +1786,162 @@ object AuroraHomeSeeder {
                     )
                 )
             }
+        }
+    }
+
+    /**
+     * Idempotently pre-populates the shared household Supply & Restock list with consumables
+     * linked to existing Home Systems (Furnace, Water Softener, Litterbox, Wood Stove,
+     * Server/3D Printer room, Dishwasher, Refrigerator, and daily household essentials).
+     */
+    suspend fun applySuppliesPackIfNeeded(database: HearthsteadDatabase) {
+        val supplyDao = database.supplyItemDao()
+        val systemDao = database.homeSystemDao()
+        val existingNames = supplyDao.getAllSuppliesOnce().map { it.name.trim().lowercase() }.toMutableSet()
+        val systems = systemDao.getAllSystemsOnce()
+
+        fun findSystemId(vararg keywords: String): Long? {
+            return systems.firstOrNull { sys ->
+                val lower = sys.name.lowercase()
+                keywords.any { kw -> lower.contains(kw) }
+            }?.id
+        }
+
+        val furnaceId = findSystemId("furnace", "hvac")
+        val softenerId = findSystemId("softener")
+        val litterboxId = findSystemId("litterbox", "litter")
+        val woodStoveId = findSystemId("wood", "stove")
+        val serverRoomId = findSystemId("server", "3d printer")
+        val dishwasherId = findSystemId("dishwasher")
+        val fridgeId = findSystemId("refrigerator", "fridge")
+        val nowMs = System.currentTimeMillis()
+
+        val starterSupplies = listOf(
+            SupplyItemEntity(
+                name = "Furnace air filters (MERV-11)",
+                category = SupplyCategory.HOME_SYSTEM,
+                specOrSize = "Check slot size on basement return (e.g. 16x25x1 or 20x25x4)",
+                quantityNote = "Keep 2 spares on utility shelf",
+                systemId = furnaceId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Water softener salt pellets (40 lb bags)",
+                category = SupplyCategory.HOME_SYSTEM,
+                specOrSize = "High-purity evaporated salt pellets",
+                quantityNote = "Keep 2 bags stacked by brine tank",
+                systemId = softenerId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Automatic litterbox waste drawer liners",
+                category = SupplyCategory.PET,
+                specOrSize = "10–13 gal heavy-duty clear drawer bags",
+                quantityNote = "1 roll (~25 liners)",
+                systemId = litterboxId,
+                needsRestock = true,
+                markedLowBy = PartnerRole.PARTNER_1,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Litterbox carbon filters & clumping litter",
+                category = SupplyCategory.PET,
+                specOrSize = "Low-dust unscented clumping clay + charcoal pads",
+                quantityNote = "1 box litter + 2 carbon pads",
+                systemId = litterboxId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Wood stove glass cleaner & firestarters",
+                category = SupplyCategory.HOME_SYSTEM,
+                specOrSize = "Ceramic glass cream cleaner + fatwood/wax starters",
+                quantityNote = "Keep by sub-main hearth",
+                systemId = woodStoveId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "3D printer HEPA/carbon filter & silica desiccant",
+                category = SupplyCategory.WORKSHOP_3D,
+                specOrSize = "Replacement enclosure filter + rechargeable silica packs",
+                quantityNote = "1 filter pack + dry-box beads",
+                systemId = serverRoomId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Compressed air / PC dust wipes",
+                category = SupplyCategory.WORKSHOP_3D,
+                specOrSize = "Electric duster or canned air + isopropyl 90% wipes",
+                quantityNote = "For sub-main PCs & basement rack",
+                systemId = serverRoomId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Dishwasher pods & rinse aid",
+                category = SupplyCategory.KITCHEN,
+                specOrSize = "Unscented detergent packs + liquid rinse aid",
+                quantityNote = "1 tub + 1 rinse bottle",
+                systemId = dishwasherId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Refrigerator water filter",
+                category = SupplyCategory.HOME_SYSTEM,
+                specOrSize = "Match model sticker inside fridge door",
+                quantityNote = "Swap every 6 months",
+                systemId = fridgeId,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Laundry detergent & dryer sheets",
+                category = SupplyCategory.CLEANING,
+                specOrSize = "Free & Clear HE liquid + wool dryer balls",
+                quantityNote = "Keep spare jug in basement utility room",
+                systemId = null,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "Daily prescriptions & family vitamins",
+                category = SupplyCategory.MEDS_CARE,
+                specOrSize = "Refill 7 days before bottle runs empty",
+                quantityNote = "Check during monthly med & supply audit",
+                systemId = null,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            ),
+            SupplyItemEntity(
+                name = "AA / AAA & 9V smoke detector batteries",
+                category = SupplyCategory.OTHER,
+                specOrSize = "Alkaline multipack + 9V for alarms",
+                quantityNote = "Check at daylight saving time",
+                systemId = null,
+                needsRestock = false,
+                updatedAtMs = nowMs,
+                needsSync = true
+            )
+        ).filter { it.name.trim().lowercase() !in existingNames }
+
+        if (starterSupplies.isNotEmpty()) {
+            supplyDao.insertSupplies(starterSupplies)
         }
     }
 }

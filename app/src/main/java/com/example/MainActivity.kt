@@ -13,6 +13,7 @@ import com.example.data.repository.HomeLedgerRepository
 import com.example.ui.HearthsteadApp
 import com.example.ui.theme.HearthsteadTheme
 import com.example.ui.viewmodel.HomeLedgerViewModel
+import com.example.widget.HearthsteadWidgetUpdater
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,7 +25,10 @@ class MainActivity : ComponentActivity() {
         val repository = HomeLedgerRepository(database, preferencesStore)
         val viewModel = ViewModelProvider(
             this,
-            HomeLedgerViewModel.Factory(repository)
+            HomeLedgerViewModel.Factory(
+                repository = repository,
+                onWidgetDataChanged = { HearthsteadWidgetUpdater.refreshAllAsync(applicationContext) }
+            )
         )[HomeLedgerViewModel::class.java]
 
         setContent {

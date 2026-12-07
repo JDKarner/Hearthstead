@@ -43,38 +43,72 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import com.example.R
 import com.example.data.model.HomeSystemEntity
 import com.example.data.model.HouseholdPreferences
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyCategory
+import com.example.data.model.SupplyItemEntity
 import com.example.ui.components.AddServiceLogDialog
+import com.example.ui.components.AddSupplyDialog
 import com.example.ui.components.EmptyCraftsmanCard
 import com.example.ui.components.FloorBadge
+import com.example.ui.components.ReceiptLightboxDialog
 import com.example.ui.components.SystemEditorDialog
 import com.example.ui.components.TaskCard
 import com.example.ui.components.systemConditionColors
 import com.example.ui.components.systemIconForKey
 import com.example.ui.viewmodel.SystemDetailUiState
 import com.example.util.DateUtils
+import com.example.util.ReceiptImageUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SystemDetailScreen(
     detailState: SystemDetailUiState,
+    allSystems: List<HomeSystemEntity>,
     preferences: HouseholdPreferences,
     todayEpochDay: Long,
     onNavigateBack: () -> Unit,
     onUpdateSystem: (HomeSystemEntity) -> Unit,
-    onAddServiceLog: (systemId: Long, summary: String, costDollars: String, notes: String) -> Unit,
+    onAddServiceLog: (
+        systemId: Long,
+        summary: String,
+        costDollars: String,
+        notes: String,
+        vendorName: String,
+        receiptPhotoBase64: String
+    ) -> Unit,
     onDeleteServiceLog: (Long) -> Unit,
     onCompleteTask: (HouseholdTaskEntity) -> Unit,
     onCycleAssignee: (HouseholdTaskEntity) -> Unit,
+    onToggleSupplyRestock: (SupplyItemEntity) -> Unit,
+    onAddSupply: (
+        name: String,
+        category: SupplyCategory,
+        specOrSize: String,
+        quantityNote: String,
+        systemId: Long?,
+        needsRestock: Boolean
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val system = detailState.system
     var showEditDialog by remember { mutableStateOf(false) }
     var showAddLogDialog by remember { mutableStateOf(false) }
+    var showAddSupplyDialog by remember { mutableStateOf(false) }
+    var previewReceiptLog by remember { mutableStateOf<ServiceLogEntity?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
@@ -252,18 +286,146 @@ fun SystemDetailScreen(
                 }
             }
 
-            // Service Logbook Header + Add Button
+            // Linked Supplies & Consumables Card
+            item(key = "linked_supplies_section") {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("system_linked_supplies_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Inventory2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Linked Supplies",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showAddSupplyDialog = true },
+                                modifier = Modifier.testTag("system_add_supply_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Supply")
+                            }
+                        }
+
+                        if (detailState.linkedSupplies.isEmpty()) {
+                            Text(
+                                text = "No consumables linked yet. Add filters, salt bags, or replacement parts to flag them low in 1 tap.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            detailState.linkedSupplies.forEach { supply ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = supply.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (supply.specOrSize.isNotBlank()) {
+                                            Text(
+                                                text = supply.specOrSize,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = { onToggleSupplyRestock(supply) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (supply.needsRestock) {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                        },
+                                        modifier = Modifier.testTag("system_supply_toggle_${supply.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (supply.needsRestock) Icons.Filled.WarningAmber else Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = if (supply.needsRestock) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                },
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = if (supply.needsRestock) "Running Low" else "Stocked",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (supply.needsRestock) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Service Logbook Header + Total Spend + Add Button
             item(key = "logs_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Service & Repair Log",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Service & Repair Log",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (detailState.totalSpendCents > 0) {
+                            Text(
+                                text = "Logged spend: ${DateUtils.formatCurrency(detailState.totalSpendCents)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     Button(
                         onClick = { showAddLogDialog = true },
                         modifier = Modifier.testTag("add_service_log_button")
@@ -284,7 +446,7 @@ fun SystemDetailScreen(
                     EmptyCraftsmanCard(
                         icon = Icons.Filled.History,
                         title = "No service logs yet",
-                        subtitle = "Log filter changes, salt refills, repairs, or quotes so you always know what was done."
+                        subtitle = "Log filter changes, salt refills, repairs, receipts, or contractor visits so you always know what was done."
                     )
                 }
             } else {
@@ -295,6 +457,7 @@ fun SystemDetailScreen(
                     ServiceLogCard(
                         entry = entry,
                         preferences = preferences,
+                        onPreviewReceipt = { previewReceiptLog = entry },
                         onDelete = { onDeleteServiceLog(entry.id) }
                     )
                 }
@@ -328,10 +491,31 @@ fun SystemDetailScreen(
         AddServiceLogDialog(
             systemName = system.name,
             onDismiss = { showAddLogDialog = false },
-            onSave = { summary, cost, notes ->
-                onAddServiceLog(system.id, summary, cost, notes)
+            onSave = { summary, cost, notes, vendorName, receiptPhotoBase64 ->
+                onAddServiceLog(system.id, summary, cost, notes, vendorName, receiptPhotoBase64)
                 showAddLogDialog = false
             }
+        )
+    }
+
+    if (showAddSupplyDialog && system != null) {
+        AddSupplyDialog(
+            systems = allSystems,
+            initialSystemId = system.id,
+            onDismiss = { showAddSupplyDialog = false },
+            onSave = { name, cat, spec, qty, sysId, needsRestock ->
+                onAddSupply(name, cat, spec, qty, sysId, needsRestock)
+                showAddSupplyDialog = false
+            }
+        )
+    }
+
+    val activeReceipt = previewReceiptLog
+    if (activeReceipt != null && activeReceipt.receiptPhotoBase64.isNotBlank()) {
+        ReceiptLightboxDialog(
+            title = activeReceipt.summary,
+            receiptPhotoBase64 = activeReceipt.receiptPhotoBase64,
+            onDismiss = { previewReceiptLog = null }
         )
     }
 }
@@ -356,8 +540,14 @@ private fun SpecFieldRow(label: String, value: String) {
 private fun ServiceLogCard(
     entry: ServiceLogEntity,
     preferences: HouseholdPreferences,
+    onPreviewReceipt: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val receiptBitmap = remember(entry.receiptPhotoBase64) {
+        ReceiptImageUtils.decodeReceiptBitmap(entry.receiptPhotoBase64)
+    }
+    val vendorLabel = entry.vendorName.ifBlank { "DIY" }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
@@ -368,7 +558,7 @@ private fun ServiceLogCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -380,7 +570,22 @@ private fun ServiceLogCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = vendorLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant
@@ -405,17 +610,64 @@ private fun ServiceLogCard(
                     }
                 }
             }
-            Text(
-                text = entry.summary,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (entry.notes.isNotBlank()) {
-                Text(
-                    text = entry.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = entry.summary,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (entry.notes.isNotBlank()) {
+                        Text(
+                            text = entry.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (receiptBitmap != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onPreviewReceipt)
+                            .testTag("service_log_receipt_thumb_${entry.id}")
+                    ) {
+                        Image(
+                            bitmap = receiptBitmap,
+                            contentDescription = "Tap to view receipt photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else if (entry.receiptPhotoBase64.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ReceiptLong,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text("Receipt", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
             }
         }
     }

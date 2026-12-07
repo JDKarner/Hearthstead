@@ -9,6 +9,7 @@ import com.example.data.model.HomeSystemEntity
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyItemEntity
 import com.example.data.model.TaskCompletionEventEntity
 import com.example.data.model.ToddlerChoreEntity
 import kotlinx.coroutines.flow.Flow
@@ -113,6 +114,9 @@ interface ServiceLogDao {
 
     @Query("SELECT * FROM service_logs WHERE deletedAtMs IS NULL ORDER BY performedEpochDay DESC, id DESC LIMIT 15")
     fun observeRecentLogs(): Flow<List<ServiceLogEntity>>
+
+    @Query("SELECT * FROM service_logs WHERE performedEpochDay >= :sinceEpochDay AND deletedAtMs IS NULL ORDER BY performedEpochDay DESC, id DESC")
+    fun observeLogsSince(sinceEpochDay: Long): Flow<List<ServiceLogEntity>>
 
     @Query("SELECT * FROM service_logs WHERE id = :logId")
     suspend fun getLogById(logId: Long): ServiceLogEntity?
@@ -220,5 +224,47 @@ interface TaskCompletionDao {
     suspend fun clearDirtyBySyncIds(syncIds: List<String>)
 
     @Query("UPDATE task_completion_events SET needsSync = 1")
+    suspend fun markAllDirty()
+}
+
+@Dao
+interface SupplyItemDao {
+    @Query("SELECT * FROM supply_items WHERE deletedAtMs IS NULL ORDER BY needsRestock DESC, category ASC, name ASC")
+    fun observeAllSupplies(): Flow<List<SupplyItemEntity>>
+
+    @Query("SELECT * FROM supply_items WHERE systemId = :systemId AND deletedAtMs IS NULL ORDER BY needsRestock DESC, name ASC")
+    fun observeSuppliesForSystem(systemId: Long): Flow<List<SupplyItemEntity>>
+
+    @Query("SELECT * FROM supply_items WHERE deletedAtMs IS NULL")
+    suspend fun getAllSuppliesOnce(): List<SupplyItemEntity>
+
+    @Query("SELECT * FROM supply_items WHERE id = :id")
+    suspend fun getById(id: Long): SupplyItemEntity?
+
+    @Query("SELECT * FROM supply_items WHERE syncId = :syncId LIMIT 1")
+    suspend fun getBySyncId(syncId: String): SupplyItemEntity?
+
+    @Query("SELECT * FROM supply_items WHERE needsSync = 1")
+    suspend fun getDirtySupplies(): List<SupplyItemEntity>
+
+    @Query("SELECT COUNT(*) FROM supply_items WHERE needsSync = 1")
+    suspend fun countDirtySupplies(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupply(item: SupplyItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplies(items: List<SupplyItemEntity>)
+
+    @Update
+    suspend fun updateSupply(item: SupplyItemEntity)
+
+    @Query("UPDATE supply_items SET deletedAtMs = :nowMs, updatedAtMs = :nowMs, needsSync = 1 WHERE id = :id")
+    suspend fun softDeleteById(id: Long, nowMs: Long = System.currentTimeMillis())
+
+    @Query("UPDATE supply_items SET needsSync = 0 WHERE syncId IN (:syncIds)")
+    suspend fun clearDirtyBySyncIds(syncIds: List<String>)
+
+    @Query("UPDATE supply_items SET needsSync = 1")
     suspend fun markAllDirty()
 }

@@ -10,8 +10,11 @@ import com.example.data.model.HouseholdPreferences
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyCategory
+import com.example.data.model.SupplyItemEntity
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
+import com.example.data.model.TaskCompletionEventEntity
 import com.example.data.model.ThemeMode
 import com.example.data.model.ToddlerChoreEntity
 import com.example.data.repository.HomeLedgerRepository
@@ -59,6 +62,10 @@ data class HearthsteadUiState(
     val todayTasks: List<HouseholdTaskEntity> = emptyList(),
     val overdueCount: Int = 0,
     val systems: List<HomeSystemEntity> = emptyList(),
+    val supplies: List<SupplyItemEntity> = emptyList(),
+    val lowStockCount: Int = 0,
+    val historyCompletions: List<TaskCompletionEventEntity> = emptyList(),
+    val historyServiceLogs: List<ServiceLogEntity> = emptyList(),
     val toddlerChores: List<ToddlerChoreEntity> = emptyList(),
     val weeklyBalance: WeeklyWorkloadBalance = WeeklyWorkloadBalance(
         partner1CompletedPts = 0,
@@ -79,12 +86,15 @@ data class HearthsteadUiState(
 data class SystemDetailUiState(
     val system: HomeSystemEntity? = null,
     val linkedTasks: List<HouseholdTaskEntity> = emptyList(),
-    val serviceLogs: List<ServiceLogEntity> = emptyList()
+    val linkedSupplies: List<SupplyItemEntity> = emptyList(),
+    val serviceLogs: List<ServiceLogEntity> = emptyList(),
+    val totalSpendCents: Int = 0
 )
 
 class HomeLedgerViewModel(
     private val repository: HomeLedgerRepository,
-    private val eveningQuietProvider: () -> Boolean = { DateUtils.isEveningQuietHours() }
+    private val eveningQuietProvider: () -> Boolean = { DateUtils.isEveningQuietHours() },
+    private val onWidgetDataChanged: () -> Unit = {}
 ) : ViewModel() {
 
     private val todayEpochDay = DateUtils.todayEpochDay()
@@ -111,7 +121,9 @@ class HomeLedgerViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeeded()
+            onWidgetDataChanged()
             repository.syncNow()
+            onWidgetDataChanged()
         }
     }
 
@@ -120,7 +132,13 @@ class HomeLedgerViewModel(
         val tasks: List<HouseholdTaskEntity>,
         val systems: List<HomeSystemEntity>,
         val toddlerChores: List<ToddlerChoreEntity>,
-        val recentCompletions: List<com.example.data.model.TaskCompletionEventEntity>
+        val recentCompletions: List<TaskCompletionEventEntity>
+    )
+
+    private data class ExtraDataBundle(
+        val supplies: List<SupplyItemEntity>,
+        val historyCompletions: List<TaskCompletionEventEntity>,
+        val historyServiceLogs: List<ServiceLogEntity>
     )
 
     private val coreDataFlow = combine(
@@ -131,6 +149,14 @@ class HomeLedgerViewModel(
         repository.observeWeeklyCompletions(todayEpochDay)
     ) { prefs, tasks, systems, toddler, completions ->
         CoreDataBundle(prefs, tasks, systems, toddler, completions)
+    }
+
+    private val extraDataFlow = combine(
+        repository.allSuppliesFlow,
+        repository.observeCompletionHistory(todayEpochDay - 29L),
+        repository.observeRecentLogsSince(todayEpochDay - 29L)
+    ) { supplies, historyCompletions, historyLogs ->
+        ExtraDataBundle(supplies, historyCompletions, historyLogs)
     }
 
     private data class FilterMetaBundle(
@@ -183,8 +209,9 @@ class HomeLedgerViewModel(
 
     val uiState: StateFlow<HearthsteadUiState> = combine(
         coreDataFlow,
+        extraDataFlow,
         syncMetaFlow
-    ) { bundle, meta ->
+    ) { bundle, extra, meta ->
         val prefs = bundle.preferences
         val activeRole = prefs.effectiveRole
         val currentSeason = DateUtils.currentColoradoSeason()
@@ -277,6 +304,10 @@ class HomeLedgerViewModel(
             todayTasks = finalTodayTasks,
             overdueCount = overdue,
             systems = bundle.systems,
+            supplies = extra.supplies,
+            lowStockCount = extra.supplies.count { it.needsRestock },
+            historyCompletions = extra.historyCompletions,
+            historyServiceLogs = extra.historyServiceLogs,
             toddlerChores = bundle.toddlerChores,
             weeklyBalance = balance,
             totalToddlerStarsThisWeek = bundle.toddlerChores.sumOf { it.starsEarnedThisWeek },
@@ -290,10 +321,12 @@ class HomeLedgerViewModel(
     )
 
     private fun triggerDebouncedSync() {
+        onWidgetDataChanged()
         syncDebounceJob?.cancel()
         syncDebounceJob = viewModelScope.launch {
             delay(350)
             repository.syncNow()
+            onWidgetDataChanged()
         }
     }
 
@@ -301,6 +334,7 @@ class HomeLedgerViewModel(
         _isEveningQuietHours.value = eveningQuietProvider()
         viewModelScope.launch {
             repository.syncNow()
+            onWidgetDataChanged()
         }
     }
 
@@ -308,6 +342,7 @@ class HomeLedgerViewModel(
         _isEveningQuietHours.value = eveningQuietProvider()
         viewModelScope.launch {
             repository.checkVersionAndSyncIfNeeded()
+            onWidgetDataChanged()
         }
     }
 
@@ -316,6 +351,7 @@ class HomeLedgerViewModel(
             _isRefreshing.value = true
             try {
                 repository.syncNow()
+                onWidgetDataChanged()
             } finally {
                 _isRefreshing.value = false
             }
@@ -353,12 +389,15 @@ class HomeLedgerViewModel(
         return combine(
             repository.observeSystemById(systemId),
             repository.observeTasksForSystem(systemId),
+            repository.observeSuppliesForSystem(systemId),
             repository.observeLogsForSystem(systemId)
-        ) { system, tasks, logs ->
+        ) { system, tasks, supplies, logs ->
             SystemDetailUiState(
                 system = system,
                 linkedTasks = tasks,
-                serviceLogs = logs
+                linkedSupplies = supplies,
+                serviceLogs = logs,
+                totalSpendCents = logs.sumOf { it.costCents }
             )
         }
     }
@@ -532,6 +571,30 @@ class HomeLedgerViewModel(
         }
     }
 
+    fun handOffTask(task: HouseholdTaskEntity, note: String) {
+        viewModelScope.launch {
+            val prefs = uiState.value.preferences
+            val fromRole = prefs.effectiveRole
+            val toRole = prefs.otherPartnerOf(fromRole)
+            repository.handOffTask(
+                taskId = task.id,
+                fromRole = fromRole,
+                toRole = toRole,
+                note = note
+            )
+            _statusMessage.value = "Handed off \"${task.title}\" to ${prefs.displayNameFor(toRole)}"
+            triggerDebouncedSync()
+        }
+    }
+
+    fun acknowledgeHandoff(task: HouseholdTaskEntity) {
+        viewModelScope.launch {
+            repository.acknowledgeHandoff(task.id)
+            _statusMessage.value = "Acknowledged handoff for \"${task.title}\""
+            triggerDebouncedSync()
+        }
+    }
+
     fun addTask(
         title: String,
         description: String,
@@ -624,7 +687,9 @@ class HomeLedgerViewModel(
         systemId: Long,
         summary: String,
         costDollarsInput: String,
-        notes: String
+        notes: String,
+        vendorName: String = "",
+        receiptPhotoBase64: String = ""
     ) {
         if (summary.isBlank()) return
         val cents = costDollarsInput.trim()
@@ -640,6 +705,8 @@ class HomeLedgerViewModel(
                 summary = summary,
                 costCents = cents,
                 notes = notes,
+                vendorName = vendorName,
+                receiptPhotoBase64 = receiptPhotoBase64,
                 performedEpochDay = todayEpochDay
             )
             triggerDebouncedSync()
@@ -649,6 +716,55 @@ class HomeLedgerViewModel(
     fun deleteServiceLog(logId: Long) {
         viewModelScope.launch {
             repository.deleteServiceLog(logId)
+            triggerDebouncedSync()
+        }
+    }
+
+    fun addSupplyItem(
+        name: String,
+        category: SupplyCategory,
+        specOrSize: String = "",
+        quantityNote: String = "",
+        systemId: Long? = null,
+        needsRestock: Boolean = true
+    ) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val actor = uiState.value.preferences.effectiveRole
+            repository.addSupplyItem(
+                name = name,
+                category = category,
+                specOrSize = specOrSize,
+                quantityNote = quantityNote,
+                systemId = systemId,
+                needsRestock = needsRestock,
+                markedLowBy = if (needsRestock) actor else null
+            )
+            _statusMessage.value = if (needsRestock) {
+                "Added \"${name.trim()}\" to Need to Buy"
+            } else {
+                "Saved \"${name.trim()}\" to Supplies"
+            }
+            triggerDebouncedSync()
+        }
+    }
+
+    fun toggleSupplyRestock(supply: SupplyItemEntity) {
+        viewModelScope.launch {
+            val actor = uiState.value.preferences.effectiveRole
+            repository.toggleSupplyRestock(supply.id, actor)
+            _statusMessage.value = if (supply.needsRestock) {
+                "Marked \"${supply.name}\" restocked"
+            } else {
+                "Flagged \"${supply.name}\" running low"
+            }
+            triggerDebouncedSync()
+        }
+    }
+
+    fun deleteSupplyItem(supplyId: Long) {
+        viewModelScope.launch {
+            repository.deleteSupplyItem(supplyId)
             triggerDebouncedSync()
         }
     }
@@ -714,11 +830,33 @@ class HomeLedgerViewModel(
         }
     }
 
-    class Factory(private val repository: HomeLedgerRepository) : ViewModelProvider.Factory {
+    fun updateReminderSettings(
+        remindersEnabled: Boolean,
+        morningNudgeEnabled: Boolean,
+        eveningLaunchpadNudgeEnabled: Boolean,
+        safetyAlertNudgeEnabled: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.updateReminderSettings(
+                remindersEnabled = remindersEnabled,
+                morningNudgeEnabled = morningNudgeEnabled,
+                eveningLaunchpadNudgeEnabled = eveningLaunchpadNudgeEnabled,
+                safetyAlertNudgeEnabled = safetyAlertNudgeEnabled
+            )
+        }
+    }
+
+    class Factory(
+        private val repository: HomeLedgerRepository,
+        private val onWidgetDataChanged: () -> Unit = {}
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(HomeLedgerViewModel::class.java)) {
-                return HomeLedgerViewModel(repository) as T
+                return HomeLedgerViewModel(
+                    repository = repository,
+                    onWidgetDataChanged = onWidgetDataChanged
+                ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

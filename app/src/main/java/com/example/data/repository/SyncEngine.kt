@@ -8,6 +8,8 @@ import com.example.data.model.HouseFloor
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyCategory
+import com.example.data.model.SupplyItemEntity
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.model.TaskCompletionEventEntity
@@ -18,6 +20,7 @@ import com.example.data.remote.RemoteHomeSystem
 import com.example.data.remote.RemoteHouseholdTask
 import com.example.data.remote.RemoteServiceLog
 import com.example.data.remote.RemoteSettingsPatch
+import com.example.data.remote.RemoteSupplyItem
 import com.example.data.remote.RemoteToddlerChore
 import com.example.data.remote.SyncPullPayload
 import com.example.data.remote.SyncPushPayload
@@ -52,13 +55,15 @@ class SyncEngine(
     private val logDao = database.serviceLogDao()
     private val toddlerDao = database.toddlerChoreDao()
     private val completionDao = database.taskCompletionDao()
+    private val supplyDao = database.supplyItemDao()
 
     suspend fun countPendingChanges(): Int = withContext(Dispatchers.IO) {
         systemDao.countDirtySystems() +
             taskDao.countDirtyTasks() +
             logDao.countDirtyLogs() +
             toddlerDao.countDirtyToddlerChores() +
-            completionDao.countDirtyEvents()
+            completionDao.countDirtyEvents() +
+            supplyDao.countDirtySupplies()
     }
 
     /**
@@ -109,6 +114,7 @@ class SyncEngine(
             logDao.markAllDirty()
             toddlerDao.markAllDirty()
             completionDao.markAllDirty()
+            supplyDao.markAllDirty()
 
             val syncResult = syncNow()
             if (syncResult.isSuccess) {
@@ -198,6 +204,7 @@ class SyncEngine(
                 val dirtyLogs = logDao.getDirtyLogs()
                 val dirtyToddler = toddlerDao.getDirtyToddlerChores()
                 val dirtyEvents = completionDao.getDirtyEvents()
+                val dirtySupplies = supplyDao.getDirtySupplies()
 
                 val pushPayload = SyncPushPayload(
                     systems = dirtySystems.map {
@@ -237,6 +244,10 @@ class SyncEngine(
                             houseFloor = it.houseFloor.name,
                             isSurvivalEssential = it.isSurvivalEssential,
                             microSteps = it.microSteps,
+                            handoffFrom = it.handoffFrom?.name,
+                            handoffTo = it.handoffTo?.name,
+                            handoffNote = it.handoffNote,
+                            handoffAtMs = it.handoffAtMs,
                             updatedAtMs = it.updatedAtMs,
                             deletedAtMs = it.deletedAtMs
                         )
@@ -251,6 +262,8 @@ class SyncEngine(
                             summary = log.summary,
                             costCents = log.costCents,
                             notes = log.notes,
+                            vendorName = log.vendorName,
+                            receiptPhotoBase64 = log.receiptPhotoBase64,
                             updatedAtMs = log.updatedAtMs,
                             deletedAtMs = log.deletedAtMs
                         )
@@ -285,6 +298,20 @@ class SyncEngine(
                             linkedServiceLogSyncId = linkedLogSyncId,
                             updatedAtMs = ev.updatedAtMs,
                             deletedAtMs = ev.deletedAtMs
+                        )
+                    },
+                    supplyItems = dirtySupplies.map { item ->
+                        RemoteSupplyItem(
+                            syncId = item.syncId,
+                            name = item.name,
+                            category = item.category.name,
+                            specOrSize = item.specOrSize,
+                            quantityNote = item.quantityNote,
+                            systemSyncId = item.systemId?.let { sid -> systemIdToSyncId[sid] },
+                            needsRestock = item.needsRestock,
+                            markedLowBy = item.markedLowBy?.name,
+                            updatedAtMs = item.updatedAtMs,
+                            deletedAtMs = item.deletedAtMs
                         )
                     },
                     settings = if (prefs.effectiveRole != PartnerRole.CHILD && prefs.settingsUpdatedAtMs > 0L) {
@@ -339,6 +366,7 @@ class SyncEngine(
                 if (dirtyLogs.isNotEmpty()) logDao.clearDirtyBySyncIds(dirtyLogs.map { it.syncId })
                 if (dirtyToddler.isNotEmpty()) toddlerDao.clearDirtyBySyncIds(dirtyToddler.map { it.syncId })
                 if (dirtyEvents.isNotEmpty()) completionDao.clearDirtyBySyncIds(dirtyEvents.map { it.syncId })
+                if (dirtySupplies.isNotEmpty()) supplyDao.clearDirtyBySyncIds(dirtySupplies.map { it.syncId })
 
                 // Merge pulled deltas from server into Room
                 mergePullPayload(body.pull)
@@ -433,6 +461,8 @@ class SyncEngine(
             val parsedSeason = remote.season?.let { runCatching { ColoradoSeason.valueOf(it) }.getOrNull() }
             val parsedAssignee = runCatching { PartnerRole.valueOf(remote.assignee) }.getOrDefault(PartnerRole.UNASSIGNED)
             val parsedFloor = runCatching { HouseFloor.valueOf(remote.houseFloor) }.getOrDefault(HouseFloor.WHOLE_HOME)
+            val parsedHandoffFrom = remote.handoffFrom?.let { runCatching { PartnerRole.valueOf(it) }.getOrNull() }
+            val parsedHandoffTo = remote.handoffTo?.let { runCatching { PartnerRole.valueOf(it) }.getOrNull() }
 
             if (existing == null) {
                 taskDao.insertTask(
@@ -455,6 +485,10 @@ class SyncEngine(
                         houseFloor = parsedFloor,
                         isSurvivalEssential = remote.isSurvivalEssential,
                         microSteps = remote.microSteps,
+                        handoffFrom = parsedHandoffFrom,
+                        handoffTo = parsedHandoffTo,
+                        handoffNote = remote.handoffNote,
+                        handoffAtMs = remote.handoffAtMs,
                         syncId = remote.syncId,
                         updatedAtMs = remote.updatedAtMs,
                         deletedAtMs = remote.deletedAtMs,
@@ -482,6 +516,10 @@ class SyncEngine(
                         houseFloor = parsedFloor,
                         isSurvivalEssential = remote.isSurvivalEssential,
                         microSteps = remote.microSteps,
+                        handoffFrom = parsedHandoffFrom,
+                        handoffTo = parsedHandoffTo,
+                        handoffNote = remote.handoffNote,
+                        handoffAtMs = remote.handoffAtMs,
                         updatedAtMs = remote.updatedAtMs,
                         deletedAtMs = remote.deletedAtMs,
                         needsSync = false
@@ -504,6 +542,8 @@ class SyncEngine(
                         summary = remote.summary,
                         costCents = remote.costCents.coerceAtLeast(0),
                         notes = remote.notes,
+                        vendorName = remote.vendorName,
+                        receiptPhotoBase64 = remote.receiptPhotoBase64,
                         syncId = remote.syncId,
                         updatedAtMs = remote.updatedAtMs,
                         deletedAtMs = remote.deletedAtMs,
@@ -519,6 +559,8 @@ class SyncEngine(
                         summary = remote.summary,
                         costCents = remote.costCents.coerceAtLeast(0),
                         notes = remote.notes,
+                        vendorName = remote.vendorName,
+                        receiptPhotoBase64 = remote.receiptPhotoBase64,
                         updatedAtMs = remote.updatedAtMs,
                         deletedAtMs = remote.deletedAtMs,
                         needsSync = false
@@ -592,6 +634,46 @@ class SyncEngine(
                     existing.copy(
                         deletedAtMs = remote.deletedAtMs,
                         updatedAtMs = remote.updatedAtMs,
+                        needsSync = false
+                    )
+                )
+            }
+        }
+
+        // 6. Merge Supply Items
+        for (remote in pull.supplyItems) {
+            val existing = supplyDao.getBySyncId(remote.syncId)
+            val resolvedSystemId = remote.systemSyncId?.let { syncIdToLocalSystemId[it] }
+            val parsedCategory = runCatching { SupplyCategory.valueOf(remote.category) }.getOrDefault(SupplyCategory.OTHER)
+            val parsedMarkedBy = remote.markedLowBy?.let { runCatching { PartnerRole.valueOf(it) }.getOrNull() }
+            if (existing == null) {
+                supplyDao.insertSupply(
+                    SupplyItemEntity(
+                        name = remote.name,
+                        category = parsedCategory,
+                        specOrSize = remote.specOrSize,
+                        quantityNote = remote.quantityNote,
+                        systemId = resolvedSystemId,
+                        needsRestock = remote.needsRestock,
+                        markedLowBy = parsedMarkedBy,
+                        syncId = remote.syncId,
+                        updatedAtMs = remote.updatedAtMs,
+                        deletedAtMs = remote.deletedAtMs,
+                        needsSync = false
+                    )
+                )
+            } else if (remote.updatedAtMs > existing.updatedAtMs) {
+                supplyDao.updateSupply(
+                    existing.copy(
+                        name = remote.name,
+                        category = parsedCategory,
+                        specOrSize = remote.specOrSize,
+                        quantityNote = remote.quantityNote,
+                        systemId = resolvedSystemId,
+                        needsRestock = remote.needsRestock,
+                        markedLowBy = parsedMarkedBy,
+                        updatedAtMs = remote.updatedAtMs,
+                        deletedAtMs = remote.deletedAtMs,
                         needsSync = false
                     )
                 )

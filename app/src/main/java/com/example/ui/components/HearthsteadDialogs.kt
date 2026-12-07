@@ -33,16 +33,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.core.content.ContextCompat
 import com.example.data.model.ColoradoSeason
 import com.example.data.model.HomeSystemEntity
 import com.example.data.model.HouseFloor
@@ -52,6 +70,8 @@ import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.model.ThemeMode
 import com.example.data.repository.SyncUiStatus
+import com.example.util.ReceiptImageUtils
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -569,12 +589,47 @@ fun SystemEditorDialog(
 fun AddServiceLogDialog(
     systemName: String,
     onDismiss: () -> Unit,
-    onSave: (summary: String, costDollars: String, notes: String) -> Unit
+    onSave: (
+        summary: String,
+        costDollars: String,
+        notes: String,
+        vendorName: String,
+        receiptPhotoBase64: String
+    ) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf("") }
     var cost by remember { mutableStateOf("") }
+    var vendorName by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var receiptBase64 by remember { mutableStateOf("") }
+    var encodingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
     var showError by remember { mutableStateOf(false) }
+
+    val receiptPreview = remember(receiptBase64) {
+        ReceiptImageUtils.decodeReceiptBitmap(receiptBase64)
+    }
+
+    // Zero-permission Android Photo Picker (Play policy compliant)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            encodingPhoto = true
+            photoError = null
+            scope.launch {
+                val encoded = ReceiptImageUtils.encodeReceiptThumbnail(context, uri)
+                encodingPhoto = false
+                if (encoded != null) {
+                    receiptBase64 = encoded
+                } else {
+                    photoError = "Could not compress receipt photo. Try another image."
+                }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -586,7 +641,9 @@ fun AddServiceLogDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
@@ -604,6 +661,16 @@ fun AddServiceLogDialog(
                         .testTag("service_log_summary_input")
                 )
                 OutlinedTextField(
+                    value = vendorName,
+                    onValueChange = { vendorName = it },
+                    label = { Text("Vendor / Contractor (blank = DIY)") },
+                    placeholder = { Text("e.g., Mile High Chimney Sweep or DIY") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("service_log_vendor_input")
+                )
+                OutlinedTextField(
                     value = cost,
                     onValueChange = { cost = it },
                     label = { Text("Cost in USD (optional)") },
@@ -615,10 +682,74 @@ fun AddServiceLogDialog(
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text("Notes, parts, or technician details") },
+                    label = { Text("Notes, parts, or warranty details") },
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Receipt photo attachment via Android Photo Picker
+                OutlinedButton(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = !encodingPhoto,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("attach_receipt_photo_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AddAPhoto,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Text(
+                        text = when {
+                            encodingPhoto -> "Compressing receipt…"
+                            receiptBase64.isNotBlank() -> "Replace Receipt Photo"
+                            else -> "Attach Receipt Photo"
+                        }
+                    )
+                }
+
+                if (photoError != null) {
+                    Text(
+                        text = photoError ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (receiptPreview != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Image(
+                            bitmap = receiptPreview,
+                            contentDescription = "Attached receipt thumbnail",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Text(
+                            text = "Receipt attached (compressed for sync)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { receiptBase64 = "" }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Remove receipt photo"
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -627,9 +758,10 @@ fun AddServiceLogDialog(
                     if (summary.isBlank()) {
                         showError = true
                     } else {
-                        onSave(summary, cost, notes)
+                        onSave(summary, cost, notes, vendorName, receiptBase64)
                     }
                 },
+                enabled = !encodingPhoto,
                 modifier = Modifier.testTag("confirm_add_service_log_button")
             ) {
                 Text("Add Log")
@@ -740,8 +872,15 @@ fun HouseholdSettingsDialog(
         weeklyRewardTitle: String,
         youngChildHelperEnabled: Boolean,
         themeMode: ThemeMode
-    ) -> Unit
+    ) -> Unit,
+    onSaveReminders: (
+        remindersEnabled: Boolean,
+        morningNudgeEnabled: Boolean,
+        eveningLaunchpadNudgeEnabled: Boolean,
+        safetyAlertNudgeEnabled: Boolean
+    ) -> Unit = { _, _, _, _ -> }
 ) {
+    val context = LocalContext.current
     var p1 by remember { mutableStateOf(preferences.partner1Name) }
     var p2 by remember { mutableStateOf(preferences.partner2Name) }
     var childName by remember { mutableStateOf(preferences.childName) }
@@ -750,6 +889,24 @@ fun HouseholdSettingsDialog(
     var reward by remember { mutableStateOf(preferences.weeklyRewardTitle) }
     var youngChildHelperEnabled by remember { mutableStateOf(preferences.youngChildHelperEnabled) }
     var themeMode by remember { mutableStateOf(preferences.themeMode) }
+
+    var remindersEnabled by remember { mutableStateOf(preferences.remindersEnabled) }
+    var morningNudgeEnabled by remember { mutableStateOf(preferences.morningNudgeEnabled) }
+    var eveningLaunchpadNudgeEnabled by remember { mutableStateOf(preferences.eveningLaunchpadNudgeEnabled) }
+    var safetyAlertNudgeEnabled by remember { mutableStateOf(preferences.safetyAlertNudgeEnabled) }
+    var permissionNotice by remember { mutableStateOf<String?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            remindersEnabled = true
+            permissionNotice = null
+        } else {
+            remindersEnabled = false
+            permissionNotice = "Notification permission denied. Enable notifications in system settings to receive gentle nudges."
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -878,6 +1035,134 @@ fun HouseholdSettingsDialog(
                     )
                 }
 
+                HorizontalDivider()
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Gentle Scheduled Reminders",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Enable Gentle Nudges",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Low-noise notifications on this phone. Always silent after 7:00 PM bedtime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = remindersEnabled,
+                        onCheckedChange = { wantEnable ->
+                            if (!wantEnable) {
+                                remindersEnabled = false
+                                permissionNotice = null
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                remindersEnabled = true
+                                permissionNotice = null
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_reminders_master_switch")
+                    )
+                }
+
+                if (permissionNotice != null) {
+                    Text(
+                        text = permissionNotice ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (remindersEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Morning Kickoff (~8:30 AM)", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "Single gentle summary of today's top focus item",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = morningNudgeEnabled,
+                            onCheckedChange = { morningNudgeEnabled = it },
+                            modifier = Modifier.testTag("settings_morning_nudge_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Evening Launchpad (~6:00 PM)", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "Keys, bags & quiet prep before 7 PM quiet hours",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = eveningLaunchpadNudgeEnabled,
+                            onCheckedChange = { eveningLaunchpadNudgeEnabled = it },
+                            modifier = Modifier.testTag("settings_evening_nudge_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Critical Safety & System Checks", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "Nudge when furnace, stove, radon, or server checks are due",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = safetyAlertNudgeEnabled,
+                            onCheckedChange = { safetyAlertNudgeEnabled = it },
+                            modifier = Modifier.testTag("settings_safety_nudge_switch")
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
                 Text("Craftsman Theme", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ThemeMode.entries.forEach { mode ->
@@ -903,6 +1188,12 @@ fun HouseholdSettingsDialog(
                         reward,
                         youngChildHelperEnabled,
                         themeMode
+                    )
+                    onSaveReminders(
+                        remindersEnabled,
+                        morningNudgeEnabled,
+                        eveningLaunchpadNudgeEnabled,
+                        safetyAlertNudgeEnabled
                     )
                 },
                 modifier = Modifier.testTag("save_settings_button")

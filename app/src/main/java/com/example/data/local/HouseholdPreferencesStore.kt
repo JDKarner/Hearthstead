@@ -47,6 +47,15 @@ class HouseholdPreferencesStore(private val context: Context) {
         val EXPANDED_CATALOG_PACK_APPLIED = booleanPreferencesKey("expanded_catalog_pack_applied")
         val HOUSE_LAYOUT_PACK_APPLIED = booleanPreferencesKey("house_layout_pack_applied")
         val ADHD_HOUSEHOLD_PACK_APPLIED = booleanPreferencesKey("adhd_household_pack_applied")
+        val SUPPLIES_PACK_APPLIED = booleanPreferencesKey("supplies_pack_applied")
+
+        val REMINDERS_ENABLED = booleanPreferencesKey("reminders_enabled")
+        val MORNING_NUDGE_ENABLED = booleanPreferencesKey("morning_nudge_enabled")
+        val EVENING_LAUNCHPAD_NUDGE_ENABLED = booleanPreferencesKey("evening_launchpad_nudge_enabled")
+        val SAFETY_ALERT_NUDGE_ENABLED = booleanPreferencesKey("safety_alert_nudge_enabled")
+        val LAST_MORNING_NUDGE_DAY = longPreferencesKey("last_morning_nudge_day")
+        val LAST_EVENING_NUDGE_DAY = longPreferencesKey("last_evening_nudge_day")
+        val LAST_SAFETY_NUDGE_DAY = longPreferencesKey("last_safety_nudge_day")
     }
 
     val preferencesFlow: Flow<HouseholdPreferences> = context.householdDataStore.data.map { prefs ->
@@ -71,7 +80,11 @@ class HouseholdPreferencesStore(private val context: Context) {
             authenticatedUsername = prefs[Keys.AUTHENTICATED_USERNAME] ?: "",
             lastSyncedRevision = prefs[Keys.LAST_SYNCED_REVISION] ?: 0L,
             lastSyncedAtMs = prefs[Keys.LAST_SYNCED_AT_MS] ?: 0L,
-            settingsUpdatedAtMs = prefs[Keys.SETTINGS_UPDATED_AT_MS] ?: 0L
+            settingsUpdatedAtMs = prefs[Keys.SETTINGS_UPDATED_AT_MS] ?: 0L,
+            remindersEnabled = prefs[Keys.REMINDERS_ENABLED] ?: false,
+            morningNudgeEnabled = prefs[Keys.MORNING_NUDGE_ENABLED] ?: true,
+            eveningLaunchpadNudgeEnabled = prefs[Keys.EVENING_LAUNCHPAD_NUDGE_ENABLED] ?: true,
+            safetyAlertNudgeEnabled = prefs[Keys.SAFETY_ALERT_NUDGE_ENABLED] ?: true
         )
     }
 
@@ -235,6 +248,50 @@ class HouseholdPreferencesStore(private val context: Context) {
     suspend fun markAdhdHouseholdPackApplied() {
         context.householdDataStore.edit { prefs ->
             prefs[Keys.ADHD_HOUSEHOLD_PACK_APPLIED] = true
+        }
+    }
+
+    suspend fun isSuppliesPackApplied(): Boolean {
+        return context.householdDataStore.data.first()[Keys.SUPPLIES_PACK_APPLIED] ?: false
+    }
+
+    suspend fun markSuppliesPackApplied() {
+        context.householdDataStore.edit { prefs ->
+            prefs[Keys.SUPPLIES_PACK_APPLIED] = true
+        }
+    }
+
+    suspend fun updateReminderSettings(
+        remindersEnabled: Boolean,
+        morningNudgeEnabled: Boolean,
+        eveningLaunchpadNudgeEnabled: Boolean,
+        safetyAlertNudgeEnabled: Boolean
+    ) {
+        context.householdDataStore.edit { prefs ->
+            prefs[Keys.REMINDERS_ENABLED] = remindersEnabled
+            prefs[Keys.MORNING_NUDGE_ENABLED] = morningNudgeEnabled
+            prefs[Keys.EVENING_LAUNCHPAD_NUDGE_ENABLED] = eveningLaunchpadNudgeEnabled
+            prefs[Keys.SAFETY_ALERT_NUDGE_ENABLED] = safetyAlertNudgeEnabled
+        }
+    }
+
+    suspend fun getLastNotifiedEpochDay(slot: String): Long {
+        val prefs = context.householdDataStore.data.first()
+        return when (slot) {
+            "morning" -> prefs[Keys.LAST_MORNING_NUDGE_DAY] ?: 0L
+            "evening" -> prefs[Keys.LAST_EVENING_NUDGE_DAY] ?: 0L
+            "safety" -> prefs[Keys.LAST_SAFETY_NUDGE_DAY] ?: 0L
+            else -> 0L
+        }
+    }
+
+    suspend fun markNotifiedEpochDay(slot: String, epochDay: Long) {
+        context.householdDataStore.edit { prefs ->
+            when (slot) {
+                "morning" -> prefs[Keys.LAST_MORNING_NUDGE_DAY] = epochDay
+                "evening" -> prefs[Keys.LAST_EVENING_NUDGE_DAY] = epochDay
+                "safety" -> prefs[Keys.LAST_SAFETY_NUDGE_DAY] = epochDay
+            }
         }
     }
 }

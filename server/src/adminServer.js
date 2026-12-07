@@ -322,6 +322,25 @@ export function createAdminServer({
         return sendJson(res, 200, { ok: true, serverRevision: store.getServerRevision() });
       }
 
+      if (method === 'POST' && pathname === '/admin/api/supplies') {
+        const body = await readJsonBody(req);
+        const supply = store.adminCreateSupplyItem(body, 'admin');
+        return sendJson(res, 201, { supply, serverRevision: store.getServerRevision() });
+      }
+
+      const supplyMatch = /^\/admin\/api\/supplies\/([A-Za-z0-9._-]+)$/.exec(pathname);
+      if (method === 'PUT' && supplyMatch) {
+        const body = await readJsonBody(req);
+        const supply = store.adminUpdateSupplyItem(supplyMatch[1], body, 'admin');
+        if (!supply) return sendJson(res, 404, { error: 'not_found', message: 'Supply item not found.' });
+        return sendJson(res, 200, { supply, serverRevision: store.getServerRevision() });
+      }
+      if (method === 'DELETE' && supplyMatch) {
+        const deleted = store.adminDeleteSupplyItem(supplyMatch[1], 'admin');
+        if (!deleted) return sendJson(res, 404, { error: 'not_found', message: 'Supply item not found.' });
+        return sendJson(res, 200, { ok: true, serverRevision: store.getServerRevision() });
+      }
+
       return sendJson(res, 404, { error: 'not_found' });
     } catch (err) {
       const status = err.statusCode || 400;

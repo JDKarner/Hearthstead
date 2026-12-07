@@ -17,14 +17,27 @@
     },
     systems: [],
     tasks: [],
-    toddlerChores: []
+    toddlerChores: [],
+    supplyItems: [],
+    serviceLogs: []
   };
 
   let editingTaskSyncId = null;
   let promotingTaskMode = false;
   let editingSystemSyncId = null;
   let editingHelperSyncId = null;
+  let editingSupplySyncId = null;
   let noticeTimer = null;
+
+  const SUPPLY_CATEGORY_LABELS = {
+    HOME_SYSTEM: 'Home System',
+    CLEANING: 'Cleaning',
+    KITCHEN: 'Kitchen',
+    PET: 'Pet',
+    MEDS_CARE: 'Meds & Care',
+    WORKSHOP_3D: 'Workshop / 3D',
+    OTHER: 'Other'
+  };
 
   const CATEGORY_LABELS = {
     DAILY_CHORE: 'Daily Chore',
@@ -68,10 +81,12 @@
     // Tabs
     tabButtons: Array.from(document.querySelectorAll('.tab-btn')),
     tempTasksTabBadge: document.getElementById('tempTasksTabBadge'),
+    lowSuppliesTabBadge: document.getElementById('lowSuppliesTabBadge'),
     panels: {
       overview: document.getElementById('panelOverview'),
       tasks: document.getElementById('panelTasks'),
       systems: document.getElementById('panelSystems'),
+      supplies: document.getElementById('panelSupplies'),
       helper: document.getElementById('panelHelper'),
       users: document.getElementById('panelUsers')
     },
@@ -106,6 +121,11 @@
     addSystemBtn: document.getElementById('addSystemBtn'),
     systemsCountLabel: document.getElementById('systemsCountLabel'),
     systemsCatalogList: document.getElementById('systemsCatalogList'),
+
+    // Supplies Tab
+    addSupplyBtn: document.getElementById('addSupplyBtn'),
+    suppliesCountLabel: document.getElementById('suppliesCountLabel'),
+    suppliesCatalogList: document.getElementById('suppliesCatalogList'),
 
     // Helper Tab
     helperModeHint: document.getElementById('helperModeHint'),
@@ -182,7 +202,20 @@
     helperCheerInput: document.getElementById('helperCheerInput'),
     helperIconInput: document.getElementById('helperIconInput'),
     helperModalError: document.getElementById('helperModalError'),
-    helperModalSubmitBtn: document.getElementById('helperModalSubmitBtn')
+    helperModalSubmitBtn: document.getElementById('helperModalSubmitBtn'),
+
+    // Supply Modal
+    supplyModal: document.getElementById('supplyModal'),
+    supplyModalTitle: document.getElementById('supplyModalTitle'),
+    supplyEditorForm: document.getElementById('supplyEditorForm'),
+    supplyNameInput: document.getElementById('supplyNameInput'),
+    supplyCategoryInput: document.getElementById('supplyCategoryInput'),
+    supplySystemInput: document.getElementById('supplySystemInput'),
+    supplySpecInput: document.getElementById('supplySpecInput'),
+    supplyQtyInput: document.getElementById('supplyQtyInput'),
+    supplyLowInput: document.getElementById('supplyLowInput'),
+    supplyModalError: document.getElementById('supplyModalError'),
+    supplyModalSubmitBtn: document.getElementById('supplyModalSubmitBtn')
   };
 
   function clearChildren(node) {
@@ -524,20 +557,22 @@
   }
 
   function refreshSystemDropdownOptions() {
-    const prevVal = els.taskSystemInput.value;
-    clearChildren(els.taskSystemInput);
-    const noneOpt = document.createElement('option');
-    noneOpt.value = '';
-    noneOpt.textContent = 'None';
-    els.taskSystemInput.appendChild(noneOpt);
+    for (const selectEl of [els.taskSystemInput, els.supplySystemInput]) {
+      const prevVal = selectEl.value;
+      clearChildren(selectEl);
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = 'None';
+      selectEl.appendChild(noneOpt);
 
-    for (const sys of catalogState.systems) {
-      const opt = document.createElement('option');
-      opt.value = sys.syncId;
-      opt.textContent = `${sys.name} (${sys.category})`;
-      els.taskSystemInput.appendChild(opt);
+      for (const sys of catalogState.systems) {
+        const opt = document.createElement('option');
+        opt.value = sys.syncId;
+        opt.textContent = `${sys.name} (${sys.category})`;
+        selectEl.appendChild(opt);
+      }
+      selectEl.value = prevVal;
     }
-    els.taskSystemInput.value = prevVal;
   }
 
   function buildTaskCard(task, isQueueCard = false) {
@@ -590,6 +625,10 @@
 
     const sysName = systemNameBySyncId(task.systemSyncId);
     if (sysName) badges.appendChild(makeBadge(`System: ${sysName}`));
+    if (task.handoffFrom && task.handoffTo) {
+      const noteText = task.handoffNote ? `: ${task.handoffNote}` : '';
+      badges.appendChild(makeBadge(`Handoff ${assigneeLabel(task.handoffFrom)} → ${assigneeLabel(task.handoffTo)}${noteText}`, 'temp'));
+    }
 
     body.appendChild(badges);
 
@@ -776,6 +815,17 @@
         body.appendChild(safety);
       }
 
+      const sysLogs = (catalogState.serviceLogs || []).filter((l) => l.systemSyncId === sys.syncId);
+      if (sysLogs.length > 0) {
+        const latest = sysLogs[0];
+        const logLine = document.createElement('p');
+        logLine.className = 'catalog-item-tip';
+        const vendorTag = latest.vendorName ? ` · ${latest.vendorName}` : ' · DIY';
+        const receiptTag = latest.receiptPhotoBase64 ? ' · Receipt attached' : '';
+        logLine.textContent = `Latest log (${epochDayToIsoDate(latest.performedEpochDay)}): ${latest.summary}${vendorTag}${receiptTag}`;
+        body.appendChild(logLine);
+      }
+
       const actions = document.createElement('div');
       actions.className = 'row wrap';
 
@@ -806,6 +856,105 @@
       item.appendChild(body);
       item.appendChild(actions);
       els.systemsCatalogList.appendChild(item);
+    }
+  }
+
+  function renderSuppliesCatalog() {
+    const supplies = catalogState.supplyItems || [];
+    const lowCount = supplies.filter((s) => s.needsRestock).length;
+    if (lowCount > 0) {
+      els.lowSuppliesTabBadge.textContent = String(lowCount);
+      els.lowSuppliesTabBadge.hidden = false;
+    } else {
+      els.lowSuppliesTabBadge.hidden = true;
+    }
+    els.suppliesCountLabel.textContent = `${lowCount} running low · ${supplies.length} household supplies tracked`;
+    clearChildren(els.suppliesCatalogList);
+
+    if (supplies.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'No household supplies synced yet. Sync a phone or click "+ Add Supply".';
+      els.suppliesCatalogList.appendChild(empty);
+      return;
+    }
+
+    for (const s of supplies) {
+      const item = document.createElement('div');
+      item.className = s.needsRestock ? 'catalog-item temp-item' : 'catalog-item';
+
+      const body = document.createElement('div');
+      body.className = 'catalog-item-body';
+
+      const title = document.createElement('div');
+      title.className = 'catalog-item-title';
+      title.textContent = s.name;
+      body.appendChild(title);
+
+      if (s.specOrSize) {
+        const spec = document.createElement('p');
+        spec.className = 'catalog-item-desc';
+        spec.textContent = `Spec: ${s.specOrSize}`;
+        body.appendChild(spec);
+      }
+
+      const badges = document.createElement('div');
+      badges.className = 'badge-row';
+      badges.appendChild(makeBadge(s.needsRestock ? 'Running Low' : 'Stocked', s.needsRestock ? 'temp' : 'ok'));
+      badges.appendChild(makeBadge(SUPPLY_CATEGORY_LABELS[s.category] || s.category));
+      const sysName = systemNameBySyncId(s.systemSyncId);
+      if (sysName) badges.appendChild(makeBadge(`System: ${sysName}`));
+      if (s.quantityNote) badges.appendChild(makeBadge(s.quantityNote));
+      body.appendChild(badges);
+
+      const actions = document.createElement('div');
+      actions.className = 'row wrap';
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = s.needsRestock ? 'btn btn-primary btn-sm' : 'btn btn-amber btn-sm';
+      toggleBtn.textContent = s.needsRestock ? 'Mark Restocked' : 'Flag Low';
+      toggleBtn.addEventListener('click', async () => {
+        try {
+          await apiFetch(`/admin/api/supplies/${encodeURIComponent(s.syncId)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ needsRestock: !s.needsRestock })
+          });
+          showNotice(s.needsRestock ? `Marked "${s.name}" stocked.` : `Added "${s.name}" to Restock List.`);
+          await loadAll();
+        } catch (err) {
+          showNotice(err.message, true);
+        }
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-secondary btn-sm';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => openSupplyModal(s));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger-outline btn-sm';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Remove supply "${s.name}"?`)) return;
+        try {
+          await apiFetch(`/admin/api/supplies/${encodeURIComponent(s.syncId)}`, { method: 'DELETE' });
+          showNotice(`Removed supply "${s.name}".`);
+          await loadAll();
+        } catch (err) {
+          showNotice(err.message, true);
+        }
+      });
+
+      actions.appendChild(toggleBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+
+      item.appendChild(body);
+      item.appendChild(actions);
+      els.suppliesCatalogList.appendChild(item);
     }
   }
 
@@ -973,6 +1122,24 @@
     els.helperTitleInput.focus();
   }
 
+  function openSupplyModal(supply = null) {
+    editingSupplySyncId = supply ? supply.syncId : null;
+    els.supplyModalError.hidden = true;
+    refreshSystemDropdownOptions();
+    els.supplyModalTitle.textContent = supply ? 'Edit Household Supply' : 'Add Household Supply';
+    els.supplyModalSubmitBtn.textContent = supply ? 'Save Changes' : 'Add Supply';
+
+    els.supplyNameInput.value = supply ? supply.name : '';
+    els.supplyCategoryInput.value = supply ? supply.category : 'HOME_SYSTEM';
+    els.supplySystemInput.value = supply && supply.systemSyncId ? supply.systemSyncId : '';
+    els.supplySpecInput.value = supply ? supply.specOrSize : '';
+    els.supplyQtyInput.value = supply ? supply.quantityNote : '';
+    els.supplyLowInput.checked = Boolean(supply && supply.needsRestock);
+
+    openModal(els.supplyModal);
+    els.supplyNameInput.focus();
+  }
+
   async function loadAll() {
     const [dashboard, catalog] = await Promise.all([
       apiFetch('/admin/api/dashboard'),
@@ -1001,6 +1168,7 @@
     refreshSystemDropdownOptions();
     renderTasksCatalog();
     renderSystemsCatalog();
+    renderSuppliesCatalog();
     renderHelperCatalog();
   }
 
@@ -1035,7 +1203,7 @@
       if (modal) closeModal(modal);
     });
   }
-  for (const modal of [els.taskModal, els.systemModal, els.helperModal]) {
+  for (const modal of [els.taskModal, els.systemModal, els.helperModal, els.supplyModal]) {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) closeModal(modal);
     });
@@ -1045,6 +1213,7 @@
       closeModal(els.taskModal);
       closeModal(els.systemModal);
       closeModal(els.helperModal);
+      closeModal(els.supplyModal);
     }
   });
 
@@ -1145,6 +1314,7 @@
   // Open creation modals
   els.addTaskBtn.addEventListener('click', () => openTaskModal(null, false));
   els.addSystemBtn.addEventListener('click', () => openSystemModal(null));
+  els.addSupplyBtn.addEventListener('click', () => openSupplyModal(null));
   els.addHelperBtn.addEventListener('click', () => openHelperModal(null));
 
   // Save Task (Create / Update / Promote)
@@ -1265,6 +1435,41 @@
     } catch (err) {
       els.helperModalError.textContent = err.message;
       els.helperModalError.hidden = false;
+    }
+  });
+
+  // Save Supply Item
+  els.supplyEditorForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    els.supplyModalError.hidden = true;
+    const payload = {
+      name: els.supplyNameInput.value.trim(),
+      category: els.supplyCategoryInput.value,
+      systemSyncId: els.supplySystemInput.value || null,
+      specOrSize: els.supplySpecInput.value.trim(),
+      quantityNote: els.supplyQtyInput.value.trim(),
+      needsRestock: els.supplyLowInput.checked
+    };
+
+    try {
+      if (editingSupplySyncId) {
+        await apiFetch(`/admin/api/supplies/${encodeURIComponent(editingSupplySyncId)}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload)
+        });
+        showNotice(`Updated supply "${payload.name}".`);
+      } else {
+        await apiFetch('/admin/api/supplies', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+        showNotice(`Added supply "${payload.name}".`);
+      }
+      closeModal(els.supplyModal);
+      await loadAll();
+    } catch (err) {
+      els.supplyModalError.textContent = err.message;
+      els.supplyModalError.hidden = false;
     }
   });
 

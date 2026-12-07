@@ -14,6 +14,8 @@ import com.example.data.model.HouseFloor
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyCategory
+import com.example.data.model.SupplyItemEntity
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.model.TaskCompletionEventEntity
@@ -54,6 +56,13 @@ class HearthsteadConverters {
     @TypeConverter
     fun toHouseFloor(value: String): HouseFloor =
         runCatching { HouseFloor.valueOf(value) }.getOrDefault(HouseFloor.WHOLE_HOME)
+
+    @TypeConverter
+    fun fromSupplyCategory(value: SupplyCategory): String = value.name
+
+    @TypeConverter
+    fun toSupplyCategory(value: String): SupplyCategory =
+        runCatching { SupplyCategory.valueOf(value) }.getOrDefault(SupplyCategory.HOME_SYSTEM)
 }
 
 @Database(
@@ -61,10 +70,11 @@ class HearthsteadConverters {
         HomeSystemEntity::class,
         HouseholdTaskEntity::class,
         ServiceLogEntity::class,
+        SupplyItemEntity::class,
         ToddlerChoreEntity::class,
         TaskCompletionEventEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(HearthsteadConverters::class)
@@ -72,6 +82,7 @@ abstract class HearthsteadDatabase : RoomDatabase() {
     abstract fun householdTaskDao(): HouseholdTaskDao
     abstract fun homeSystemDao(): HomeSystemDao
     abstract fun serviceLogDao(): ServiceLogDao
+    abstract fun supplyItemDao(): SupplyItemDao
     abstract fun toddlerChoreDao(): ToddlerChoreDao
     abstract fun taskCompletionDao(): TaskCompletionDao
 
@@ -148,6 +159,37 @@ abstract class HearthsteadDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE household_tasks ADD COLUMN handoffFrom TEXT")
+                db.execSQL("ALTER TABLE household_tasks ADD COLUMN handoffTo TEXT")
+                db.execSQL("ALTER TABLE household_tasks ADD COLUMN handoffNote TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE household_tasks ADD COLUMN handoffAtMs INTEGER")
+                db.execSQL("ALTER TABLE service_logs ADD COLUMN vendorName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE service_logs ADD COLUMN receiptPhotoBase64 TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `supply_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `specOrSize` TEXT NOT NULL,
+                        `quantityNote` TEXT NOT NULL,
+                        `systemId` INTEGER,
+                        `needsRestock` INTEGER NOT NULL,
+                        `markedLowBy` TEXT,
+                        `syncId` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `deletedAtMs` INTEGER,
+                        `needsSync` INTEGER NOT NULL,
+                        FOREIGN KEY(`systemId`) REFERENCES `home_systems`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_supply_items_systemId` ON `supply_items` (`systemId`)")
+            }
+        }
+
         fun getInstance(context: Context): HearthsteadDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -161,7 +203,8 @@ abstract class HearthsteadDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .build()
                     .also { INSTANCE = it }

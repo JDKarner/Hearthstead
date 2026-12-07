@@ -20,9 +20,48 @@ export const VALID_FLOORS = new Set([
   'WHOLE_HOME'
 ]);
 
+export const VALID_SUPPLY_CATEGORIES = new Set([
+  'HOME_SYSTEM',
+  'CLEANING',
+  'KITCHEN',
+  'PET',
+  'MEDS_CARE',
+  'WORKSHOP_3D',
+  'OTHER'
+]);
+const MAX_RECEIPT_BASE64_CHARS = 165_000; // ~120 KB JPEG cap
+
 function normalizeFloor(raw, fallback = 'WHOLE_HOME') {
   const val = String(raw || '').trim();
   return VALID_FLOORS.has(val) ? val : fallback;
+}
+
+function normalizeSupplyCategory(raw, fallback = 'HOME_SYSTEM') {
+  const val = String(raw || '').trim();
+  return VALID_SUPPLY_CATEGORIES.has(val) ? val : fallback;
+}
+
+function normalizeOptionalRole(raw) {
+  if (raw == null || raw === '') return null;
+  const val = String(raw).trim();
+  return VALID_ROLES.has(val) ? val : null;
+}
+
+function normalizeReceiptBase64(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  if (!cleaned) return '';
+  if (cleaned.length > MAX_RECEIPT_BASE64_CHARS) {
+    const err = new Error('Receipt image thumbnail exceeds 120 KB limit');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(cleaned)) {
+    const err = new Error('Invalid receipt image encoding');
+    err.statusCode = 400;
+    throw err;
+  }
+  return cleaned.replace(/\s+/g, '');
 }
 
 function normalizeMicroSteps(raw) {
@@ -117,6 +156,10 @@ export class HearthsteadStore {
         house_floor TEXT NOT NULL DEFAULT 'WHOLE_HOME',
         is_survival_essential INTEGER NOT NULL DEFAULT 0,
         micro_steps TEXT NOT NULL DEFAULT '',
+        handoff_from TEXT,
+        handoff_to TEXT,
+        handoff_note TEXT NOT NULL DEFAULT '',
+        handoff_at_ms INTEGER,
         updated_at_ms INTEGER NOT NULL,
         deleted_at_ms INTEGER,
         server_revision INTEGER NOT NULL
@@ -130,6 +173,22 @@ export class HearthsteadStore {
         summary TEXT NOT NULL,
         cost_cents INTEGER NOT NULL DEFAULT 0,
         notes TEXT NOT NULL,
+        vendor_name TEXT NOT NULL DEFAULT '',
+        receipt_photo_base64 TEXT NOT NULL DEFAULT '',
+        updated_at_ms INTEGER NOT NULL,
+        deleted_at_ms INTEGER,
+        server_revision INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS supply_items (
+        sync_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'HOME_SYSTEM',
+        spec_or_size TEXT NOT NULL DEFAULT '',
+        quantity_note TEXT NOT NULL DEFAULT '',
+        system_sync_id TEXT,
+        needs_restock INTEGER NOT NULL DEFAULT 0,
+        marked_low_by TEXT,
         updated_at_ms INTEGER NOT NULL,
         deleted_at_ms INTEGER,
         server_revision INTEGER NOT NULL
@@ -197,9 +256,28 @@ export class HearthsteadStore {
     if (!taskCols.some((c) => c.name === 'micro_steps')) {
       this.db.exec("ALTER TABLE household_tasks ADD COLUMN micro_steps TEXT NOT NULL DEFAULT '';");
     }
+    if (!taskCols.some((c) => c.name === 'handoff_from')) {
+      this.db.exec('ALTER TABLE household_tasks ADD COLUMN handoff_from TEXT;');
+    }
+    if (!taskCols.some((c) => c.name === 'handoff_to')) {
+      this.db.exec('ALTER TABLE household_tasks ADD COLUMN handoff_to TEXT;');
+    }
+    if (!taskCols.some((c) => c.name === 'handoff_note')) {
+      this.db.exec("ALTER TABLE household_tasks ADD COLUMN handoff_note TEXT NOT NULL DEFAULT '';");
+    }
+    if (!taskCols.some((c) => c.name === 'handoff_at_ms')) {
+      this.db.exec('ALTER TABLE household_tasks ADD COLUMN handoff_at_ms INTEGER;');
+    }
     const systemCols = this.db.prepare('PRAGMA table_info(home_systems)').all();
     if (!systemCols.some((c) => c.name === 'house_floor')) {
       this.db.exec("ALTER TABLE home_systems ADD COLUMN house_floor TEXT NOT NULL DEFAULT 'WHOLE_HOME';");
+    }
+    const logCols = this.db.prepare('PRAGMA table_info(service_logs)').all();
+    if (!logCols.some((c) => c.name === 'vendor_name')) {
+      this.db.exec("ALTER TABLE service_logs ADD COLUMN vendor_name TEXT NOT NULL DEFAULT '';");
+    }
+    if (!logCols.some((c) => c.name === 'receipt_photo_base64')) {
+      this.db.exec("ALTER TABLE service_logs ADD COLUMN receipt_photo_base64 TEXT NOT NULL DEFAULT '';");
     }
   }
 
@@ -581,8 +659,10 @@ export class HearthsteadStore {
             (sync_id, title, description, category, season, system_sync_id, assignee, effort_points,
              cadence_days, next_due_epoch_day, last_completed_epoch_day, aurora_tip,
              is_seasonal_done_this_cycle, is_quiet_after_bedtime, alternates_partners,
-             is_temporary, house_floor, is_survival_essential, micro_steps, updated_at_ms, deleted_at_ms, server_revision)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             is_temporary, house_floor, is_survival_essential, micro_steps,
+             handoff_from, handoff_to, handoff_note, handoff_at_ms,
+             updated_at_ms, deleted_at_ms, server_revision)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(sync_id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -602,6 +682,10 @@ export class HearthsteadStore {
             house_floor = excluded.house_floor,
             is_survival_essential = excluded.is_survival_essential,
             micro_steps = excluded.micro_steps,
+            handoff_from = excluded.handoff_from,
+            handoff_to = excluded.handoff_to,
+            handoff_note = excluded.handoff_note,
+            handoff_at_ms = excluded.handoff_at_ms,
             updated_at_ms = excluded.updated_at_ms,
             deleted_at_ms = excluded.deleted_at_ms,
             server_revision = excluded.server_revision
@@ -632,6 +716,10 @@ export class HearthsteadStore {
               normalizeFloor(item.houseFloor),
               item.isSurvivalEssential ? 1 : 0,
               normalizeMicroSteps(item.microSteps),
+              normalizeOptionalRole(item.handoffFrom),
+              normalizeOptionalRole(item.handoffTo),
+              String(item.handoffNote || '').trim().slice(0, 240),
+              item.handoffAtMs != null ? Number(item.handoffAtMs) : null,
               incomingTs,
               item.deletedAtMs ? Number(item.deletedAtMs) : null,
               bumpRev()
@@ -646,8 +734,8 @@ export class HearthsteadStore {
         const upsertStmt = this.db.prepare(`
           INSERT INTO service_logs
             (sync_id, system_sync_id, performed_epoch_day, performed_by, summary, cost_cents,
-             notes, updated_at_ms, deleted_at_ms, server_revision)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             notes, vendor_name, receipt_photo_base64, updated_at_ms, deleted_at_ms, server_revision)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(sync_id) DO UPDATE SET
             system_sync_id = excluded.system_sync_id,
             performed_epoch_day = excluded.performed_epoch_day,
@@ -655,6 +743,8 @@ export class HearthsteadStore {
             summary = excluded.summary,
             cost_cents = excluded.cost_cents,
             notes = excluded.notes,
+            vendor_name = excluded.vendor_name,
+            receipt_photo_base64 = excluded.receipt_photo_base64,
             updated_at_ms = excluded.updated_at_ms,
             deleted_at_ms = excluded.deleted_at_ms,
             server_revision = excluded.server_revision
@@ -673,6 +763,8 @@ export class HearthsteadStore {
               String(item.summary || '').slice(0, 200),
               Math.max(0, Number(item.costCents || 0)),
               String(item.notes || '').slice(0, 800),
+              String(item.vendorName || '').trim().slice(0, 100),
+              normalizeReceiptBase64(item.receiptPhotoBase64 || ''),
               incomingTs,
               item.deletedAtMs ? Number(item.deletedAtMs) : null,
               bumpRev()
@@ -760,6 +852,49 @@ export class HearthsteadStore {
         }
       }
 
+      // 5b. Merge Supply & Restock Items
+      if (Array.isArray(push.supplyItems)) {
+        const findStmt = this.db.prepare('SELECT updated_at_ms FROM supply_items WHERE sync_id = ?');
+        const upsertStmt = this.db.prepare(`
+          INSERT INTO supply_items
+            (sync_id, name, category, spec_or_size, quantity_note, system_sync_id,
+             needs_restock, marked_low_by, updated_at_ms, deleted_at_ms, server_revision)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sync_id) DO UPDATE SET
+            name = excluded.name,
+            category = excluded.category,
+            spec_or_size = excluded.spec_or_size,
+            quantity_note = excluded.quantity_note,
+            system_sync_id = excluded.system_sync_id,
+            needs_restock = excluded.needs_restock,
+            marked_low_by = excluded.marked_low_by,
+            updated_at_ms = excluded.updated_at_ms,
+            deleted_at_ms = excluded.deleted_at_ms,
+            server_revision = excluded.server_revision
+        `);
+
+        for (const item of push.supplyItems) {
+          if (!item || typeof item.syncId !== 'string' || !item.syncId) continue;
+          const incomingTs = Number(item.updatedAtMs || 0);
+          const existing = findStmt.get(item.syncId);
+          if (!existing || incomingTs > existing.updated_at_ms) {
+            upsertStmt.run(
+              item.syncId,
+              String(item.name || '').trim().slice(0, 140),
+              normalizeSupplyCategory(item.category),
+              String(item.specOrSize || '').trim().slice(0, 180),
+              String(item.quantityNote || '').trim().slice(0, 120),
+              item.systemSyncId ? String(item.systemSyncId).slice(0, 64) : null,
+              item.needsRestock ? 1 : 0,
+              normalizeOptionalRole(item.markedLowBy),
+              incomingTs,
+              item.deletedAtMs ? Number(item.deletedAtMs) : null,
+              bumpRev()
+            );
+          }
+        }
+      }
+
       // 6. Optional shared household settings patch (parents only)
       if (push.settings && user.role !== 'CHILD') {
         const currentSettings = this.db.prepare('SELECT * FROM household_settings WHERE id = 1').get();
@@ -833,6 +968,10 @@ export class HearthsteadStore {
         houseFloor: r.house_floor || 'WHOLE_HOME',
         isSurvivalEssential: Boolean(r.is_survival_essential),
         microSteps: r.micro_steps || '',
+        handoffFrom: r.handoff_from || null,
+        handoffTo: r.handoff_to || null,
+        handoffNote: r.handoff_note || '',
+        handoffAtMs: r.handoff_at_ms != null ? r.handoff_at_ms : null,
         updatedAtMs: r.updated_at_ms,
         deletedAtMs: r.deleted_at_ms
       }));
@@ -848,6 +987,8 @@ export class HearthsteadStore {
         summary: r.summary,
         costCents: r.cost_cents,
         notes: r.notes,
+        vendorName: r.vendor_name || '',
+        receiptPhotoBase64: r.receipt_photo_base64 || '',
         updatedAtMs: r.updated_at_ms,
         deletedAtMs: r.deleted_at_ms
       }));
@@ -885,6 +1026,11 @@ export class HearthsteadStore {
         deletedAtMs: r.deleted_at_ms
       }));
 
+    const pullSupplyItems = this.db
+      .prepare('SELECT * FROM supply_items WHERE server_revision > ?')
+      .all(sinceRevision)
+      .map((r) => this._mapSupplyRow(r));
+
     return {
       serverRevision: this.getServerRevision(),
       serverTimeMs: Date.now(),
@@ -899,7 +1045,8 @@ export class HearthsteadStore {
         tasks: pullTasks,
         serviceLogs: pullLogs,
         toddlerChores: pullToddler,
-        completionEvents: pullCompletions
+        completionEvents: pullCompletions,
+        supplyItems: pullSupplyItems
       }
     };
   }
@@ -978,6 +1125,10 @@ export class HearthsteadStore {
       houseFloor: r.house_floor || 'WHOLE_HOME',
       isSurvivalEssential: Boolean(r.is_survival_essential),
       microSteps: r.micro_steps || '',
+      handoffFrom: r.handoff_from || null,
+      handoffTo: r.handoff_to || null,
+      handoffNote: r.handoff_note || '',
+      handoffAtMs: r.handoff_at_ms != null ? r.handoff_at_ms : null,
       updatedAtMs: r.updated_at_ms,
       deletedAtMs: r.deleted_at_ms
     };
@@ -991,6 +1142,37 @@ export class HearthsteadStore {
       iconKey: r.icon_key,
       starsEarnedThisWeek: r.stars_earned_this_week,
       completedToday: Boolean(r.completed_today),
+      updatedAtMs: r.updated_at_ms,
+      deletedAtMs: r.deleted_at_ms
+    };
+  }
+
+  _mapSupplyRow(r) {
+    return {
+      syncId: r.sync_id,
+      name: r.name,
+      category: r.category || 'HOME_SYSTEM',
+      specOrSize: r.spec_or_size || '',
+      quantityNote: r.quantity_note || '',
+      systemSyncId: r.system_sync_id || null,
+      needsRestock: Boolean(r.needs_restock),
+      markedLowBy: r.marked_low_by || null,
+      updatedAtMs: r.updated_at_ms,
+      deletedAtMs: r.deleted_at_ms
+    };
+  }
+
+  _mapServiceLogRow(r) {
+    return {
+      syncId: r.sync_id,
+      systemSyncId: r.system_sync_id,
+      performedEpochDay: r.performed_epoch_day,
+      performedBy: r.performed_by,
+      summary: r.summary,
+      costCents: r.cost_cents,
+      notes: r.notes,
+      vendorName: r.vendor_name || '',
+      receiptPhotoBase64: r.receipt_photo_base64 || '',
       updatedAtMs: r.updated_at_ms,
       deletedAtMs: r.deleted_at_ms
     };
@@ -1016,13 +1198,25 @@ export class HearthsteadStore {
       .all()
       .map((r) => this._mapToddlerRow(r));
 
+    const supplyItems = this.db
+      .prepare('SELECT * FROM supply_items WHERE deleted_at_ms IS NULL ORDER BY needs_restock DESC, name ASC')
+      .all()
+      .map((r) => this._mapSupplyRow(r));
+
+    const serviceLogs = this.db
+      .prepare('SELECT * FROM service_logs WHERE deleted_at_ms IS NULL ORDER BY performed_epoch_day DESC, updated_at_ms DESC LIMIT 60')
+      .all()
+      .map((r) => this._mapServiceLogRow(r));
+
     return {
       serverRevision: this.getServerRevision(),
       todayEpochDay: this._todayEpochDay(),
       household: this.getHouseholdDirectoryAndSettings(),
       systems,
       tasks,
-      toddlerChores
+      toddlerChores,
+      supplyItems,
+      serviceLogs
     };
   }
 
@@ -1365,6 +1559,106 @@ export class HearthsteadStore {
       .prepare('UPDATE toddler_chores SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?')
       .run(now, now, rev, syncId);
     this.logAudit('helper_chore_deleted', actor, null, `Removed helper chore "${existing.title}"`);
+    return true;
+  }
+
+  _validateSupplyInput(input, existing = null) {
+    const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 140);
+    if (!name) throw new Error('Supply name is required');
+    const systemSyncIdRaw = input.systemSyncId !== undefined ? input.systemSyncId : existing?.system_sync_id ?? null;
+    const systemSyncId = systemSyncIdRaw ? String(systemSyncIdRaw).trim().slice(0, 64) : null;
+    const needsRestock = input.needsRestock !== undefined
+      ? (input.needsRestock ? 1 : 0)
+      : (existing?.needs_restock ?? 0);
+    const markedLowBy = needsRestock
+      ? (normalizeOptionalRole(input.markedLowBy !== undefined ? input.markedLowBy : existing?.marked_low_by))
+      : null;
+
+    return {
+      name,
+      category: normalizeSupplyCategory(input.category ?? existing?.category, 'HOME_SYSTEM'),
+      specOrSize: String(input.specOrSize ?? existing?.spec_or_size ?? '').trim().slice(0, 180),
+      quantityNote: String(input.quantityNote ?? existing?.quantity_note ?? '').trim().slice(0, 120),
+      systemSyncId,
+      needsRestock,
+      markedLowBy
+    };
+  }
+
+  adminCreateSupplyItem(input, actor = 'admin') {
+    const clean = this._validateSupplyInput(input);
+    const syncId = crypto.randomUUID();
+    const now = Date.now();
+    const rev = this.nextRevision();
+
+    this.db
+      .prepare(
+        `INSERT INTO supply_items
+          (sync_id, name, category, spec_or_size, quantity_note, system_sync_id,
+           needs_restock, marked_low_by, updated_at_ms, deleted_at_ms, server_revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+      )
+      .run(
+        syncId,
+        clean.name,
+        clean.category,
+        clean.specOrSize,
+        clean.quantityNote,
+        clean.systemSyncId,
+        clean.needsRestock,
+        clean.markedLowBy,
+        now,
+        rev
+      );
+
+    this.logAudit('supply_created', actor, null, `Added supply "${clean.name}"${clean.needsRestock ? ' (Low)' : ''}`);
+    return this._mapSupplyRow(this.db.prepare('SELECT * FROM supply_items WHERE sync_id = ?').get(syncId));
+  }
+
+  adminUpdateSupplyItem(syncId, input, actor = 'admin') {
+    const existing = this.db
+      .prepare('SELECT * FROM supply_items WHERE sync_id = ? AND deleted_at_ms IS NULL')
+      .get(syncId);
+    if (!existing) return null;
+    const clean = this._validateSupplyInput(input, existing);
+    const now = Math.max(Date.now(), existing.updated_at_ms + 1);
+    const rev = this.nextRevision();
+
+    this.db
+      .prepare(
+        `UPDATE supply_items
+         SET name = ?, category = ?, spec_or_size = ?, quantity_note = ?, system_sync_id = ?,
+             needs_restock = ?, marked_low_by = ?, updated_at_ms = ?, server_revision = ?
+         WHERE sync_id = ?`
+      )
+      .run(
+        clean.name,
+        clean.category,
+        clean.specOrSize,
+        clean.quantityNote,
+        clean.systemSyncId,
+        clean.needsRestock,
+        clean.markedLowBy,
+        now,
+        rev,
+        syncId
+      );
+
+    this.logAudit('supply_updated', actor, null, `Updated supply "${clean.name}"${clean.needsRestock ? ' (Low)' : ' (Stocked)'}`);
+    return this._mapSupplyRow(this.db.prepare('SELECT * FROM supply_items WHERE sync_id = ?').get(syncId));
+  }
+
+  adminDeleteSupplyItem(syncId, actor = 'admin') {
+    const existing = this.db
+      .prepare('SELECT * FROM supply_items WHERE sync_id = ? AND deleted_at_ms IS NULL')
+      .get(syncId);
+    if (!existing) return false;
+    const now = Math.max(Date.now(), existing.updated_at_ms + 1);
+    const rev = this.nextRevision();
+    this.db
+      .prepare('UPDATE supply_items SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?')
+      .run(now, now, rev, syncId);
+    this.logAudit('supply_deleted', actor, null, `Removed supply "${existing.name}"`);
     return true;
   }
 }

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.WarningAmber
@@ -65,6 +66,7 @@ import com.example.ui.components.AddTaskDialog
 import com.example.ui.components.EmptyCraftsmanCard
 import com.example.ui.components.EveningQuietHoursBanner
 import com.example.ui.components.FocusSpotlightCard
+import com.example.ui.components.HandoffTaskDialog
 import com.example.ui.components.LowBatteryBanner
 import com.example.ui.components.PartnerSwitcherBar
 import com.example.ui.components.SyncStatusBanner
@@ -109,9 +111,14 @@ fun TodayScreen(
     onRefresh: () -> Unit,
     onOpenSync: () -> Unit,
     onOpenSettings: () -> Unit,
+    onHandOffTask: (HouseholdTaskEntity, String) -> Unit = { _, _ -> },
+    onAcknowledgeHandoff: (HouseholdTaskEntity) -> Unit = {},
+    onOpenSupplies: () -> Unit = {},
+    onOpenWeeklyWins: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var handoffTargetTask by remember { mutableStateOf<HouseholdTaskEntity?>(null) }
     val systemNameById = remember(uiState.systems) {
         uiState.systems.associate { it.id to it.name }
     }
@@ -204,7 +211,8 @@ fun TodayScreen(
             item(key = "balance_card") {
                 WeeklyBalanceCard(
                     balance = uiState.weeklyBalance,
-                    preferences = uiState.preferences
+                    preferences = uiState.preferences,
+                    onOpenWeeklyWins = onOpenWeeklyWins
                 )
             }
 
@@ -313,6 +321,30 @@ fun TodayScreen(
                             },
                             label = { Text("Pick For Me") },
                             modifier = Modifier.testTag("quick_pick_for_me_chip")
+                        )
+                    }
+                    item(key = "restock_quick_chip") {
+                        FilterChip(
+                            selected = uiState.lowStockCount > 0,
+                            onClick = onOpenSupplies,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.ShoppingCart,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (uiState.lowStockCount > 0) "Restock (${uiState.lowStockCount})" else "Supplies"
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier.testTag("today_open_restock_chip")
                         )
                     }
                 }
@@ -426,7 +458,9 @@ fun TodayScreen(
                         canShuffle = uiState.totalMatchingBeforeFocusCount > 1,
                         onComplete = { onCompleteTask(spotlight) },
                         onPickAnother = onPickForMe,
-                        onSnoozeTomorrow = { onSnoozeTaskToTomorrow(spotlight) }
+                        onSnoozeTomorrow = { onSnoozeTaskToTomorrow(spotlight) },
+                        onRequestHandoff = { handoffTargetTask = spotlight },
+                        onAcknowledgeHandoff = { onAcknowledgeHandoff(spotlight) }
                     )
                 }
             }
@@ -487,6 +521,8 @@ fun TodayScreen(
                         onComplete = { onCompleteTask(task) },
                         onCycleAssignee = { onCycleAssignee(task) },
                         onSnoozeTomorrow = { onSnoozeTaskToTomorrow(task) },
+                        onRequestHandoff = { handoffTargetTask = task },
+                        onAcknowledgeHandoff = { onAcknowledgeHandoff(task) },
                         onDelete = if (!uiState.preferences.isServerConnected || task.isTemporary) {
                             { onDeleteTask(task.id) }
                         } else {
@@ -537,6 +573,19 @@ fun TodayScreen(
             onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor, isSurvival, steps ->
                 onAddTask(title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor, isSurvival, steps)
                 showAddDialog = false
+            }
+        )
+    }
+
+    val pendingHandoff = handoffTargetTask
+    if (pendingHandoff != null) {
+        HandoffTaskDialog(
+            task = pendingHandoff,
+            preferences = uiState.preferences,
+            onDismiss = { handoffTargetTask = null },
+            onConfirm = { note ->
+                onHandOffTask(pendingHandoff, note)
+                handoffTargetTask = null
             }
         )
     }

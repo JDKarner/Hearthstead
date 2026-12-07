@@ -98,8 +98,10 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Construction
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -540,6 +542,8 @@ fun FocusSpotlightCard(
     onComplete: () -> Unit,
     onPickAnother: () -> Unit,
     onSnoozeTomorrow: () -> Unit,
+    onRequestHandoff: (() -> Unit)? = null,
+    onAcknowledgeHandoff: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val microSteps = remember(task.microSteps) { task.parsedMicroSteps() }
@@ -619,6 +623,14 @@ fun FocusSpotlightCard(
                 )
             }
 
+            if (task.hasActiveHandoff) {
+                TaskHandoffStrip(
+                    task = task,
+                    preferences = preferences,
+                    onAcknowledge = onAcknowledgeHandoff
+                )
+            }
+
             if (microSteps.isNotEmpty()) {
                 MicroStepChecklistSection(
                     taskId = task.id,
@@ -663,6 +675,21 @@ fun FocusSpotlightCard(
                     }
                 }
 
+                if (onRequestHandoff != null) {
+                    TextButton(
+                        onClick = onRequestHandoff,
+                        modifier = Modifier.testTag("spotlight_handoff_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Handshake,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Hand Off")
+                    }
+                }
+
                 if (isDueOrOverdue) {
                     TextButton(
                         onClick = onSnoozeTomorrow,
@@ -676,6 +703,67 @@ fun FocusSpotlightCard(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Tomorrow")
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskHandoffStrip(
+    task: HouseholdTaskEntity,
+    preferences: HouseholdPreferences,
+    onAcknowledge: (() -> Unit)?
+) {
+    val fromName = task.handoffFrom?.let { preferences.displayNameFor(it) } ?: "Partner"
+    val toName = task.handoffTo?.let { preferences.displayNameFor(it) }
+    val headline = if (toName != null) {
+        "Handed off by $fromName → $toName"
+    } else {
+        "Handed off by $fromName"
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("handoff_banner_${task.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Handshake,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(16.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                if (task.handoffNote.isNotBlank()) {
+                    Text(
+                        text = "\"${task.handoffNote}\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
+                    )
+                }
+            }
+            if (onAcknowledge != null) {
+                TextButton(
+                    onClick = onAcknowledge,
+                    modifier = Modifier.testTag("ack_handoff_${task.id}")
+                ) {
+                    Text("Got It")
                 }
             }
         }
@@ -803,6 +891,7 @@ private fun PartnerPill(
 fun WeeklyBalanceCard(
     balance: WeeklyWorkloadBalance,
     preferences: HouseholdPreferences,
+    onOpenWeeklyWins: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val animatedShare by animateFloatAsState(
@@ -913,6 +1002,26 @@ fun WeeklyBalanceCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            if (onOpenWeeklyWins != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onOpenWeeklyWins,
+                        modifier = Modifier.testTag("open_weekly_wins_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.EmojiEvents,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Weekly Wins & History")
+                    }
+                }
+            }
         }
     }
 }
@@ -959,6 +1068,8 @@ fun TaskCard(
     onCycleAssignee: () -> Unit,
     onDelete: (() -> Unit)? = null,
     onSnoozeTomorrow: (() -> Unit)? = null,
+    onRequestHandoff: (() -> Unit)? = null,
+    onAcknowledgeHandoff: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var tipExpanded by remember(task.id) { mutableStateOf(false) }
@@ -1162,7 +1273,15 @@ fun TaskCard(
                 }
             }
 
-            // Bottom action strip: due date pill + partner reassign chip + micro-steps + Tomorrow snooze + tip + delete
+            if (task.hasActiveHandoff) {
+                TaskHandoffStrip(
+                    task = task,
+                    preferences = preferences,
+                    onAcknowledge = onAcknowledgeHandoff
+                )
+            }
+
+            // Bottom action strip: due date pill + partner reassign chip + micro-steps + Tomorrow snooze + handoff + tip + delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1257,6 +1376,36 @@ fun TaskCard(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     }
+                                )
+                            }
+                        }
+                    }
+
+                    if (onRequestHandoff != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onRequestHandoff)
+                                .testTag("handoff_task_${task.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Handshake,
+                                    contentDescription = "Hand off task to partner",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Hand Off",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

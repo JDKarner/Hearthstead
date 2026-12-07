@@ -52,13 +52,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.compose.ui.platform.LocalContext
+import com.example.reminders.ReminderScheduler
 import com.example.ui.components.HouseholdSettingsDialog
 import com.example.ui.components.ServerSyncDialog
 import com.example.ui.screens.LittleHelperScreen
 import com.example.ui.screens.SeasonalScreen
+import com.example.ui.screens.SuppliesRestockScreen
 import com.example.ui.screens.SystemDetailScreen
 import com.example.ui.screens.SystemsScreen
 import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.WeeklyWinsScreen
 import com.example.ui.viewmodel.HomeLedgerViewModel
 import com.example.ui.viewmodel.SystemDetailUiState
 import kotlinx.coroutines.delay
@@ -67,6 +71,8 @@ const val ROUTE_TODAY = "today"
 const val ROUTE_SEASONAL = "seasonal"
 const val ROUTE_SYSTEMS = "systems"
 const val ROUTE_SYSTEM_DETAIL = "system_detail/{systemId}"
+const val ROUTE_SUPPLIES = "supplies"
+const val ROUTE_WEEKLY_WINS = "weekly_wins"
 const val ROUTE_HELPER = "helper"
 
 private data class TopLevelDestination(
@@ -96,12 +102,17 @@ fun HearthsteadApp(
     val undoPrompt by viewModel.undoPrompt.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val serverConnectFeedback by viewModel.serverConnectFeedback.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_TODAY
     val snackbarHostState = remember { SnackbarHostState() }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showServerSyncDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.preferences.remindersEnabled) {
+        ReminderScheduler.syncSchedule(context, uiState.preferences.remindersEnabled)
+    }
 
     val visibleDestinations = remember(uiState.preferences.showToddlerHelperTab) {
         if (uiState.preferences.showToddlerHelperTab) {
@@ -268,7 +279,11 @@ fun HearthsteadApp(
                                     viewModel.clearServerConnectFeedback()
                                     showServerSyncDialog = true
                                 },
-                                onOpenSettings = { showSettingsDialog = true }
+                                onOpenSettings = { showSettingsDialog = true },
+                                onHandOffTask = viewModel::handOffTask,
+                                onAcknowledgeHandoff = viewModel::acknowledgeHandoff,
+                                onOpenSupplies = { navController.navigate(ROUTE_SUPPLIES) },
+                                onOpenWeeklyWins = { navController.navigate(ROUTE_WEEKLY_WINS) }
                             )
                         }
                         composable(ROUTE_SEASONAL) {
@@ -289,7 +304,8 @@ fun HearthsteadApp(
                                     navController.navigate("system_detail/$systemId")
                                 },
                                 onAddSystem = viewModel::addSystem,
-                                onRefresh = viewModel::refreshFromServer
+                                onRefresh = viewModel::refreshFromServer,
+                                onOpenSupplies = { navController.navigate(ROUTE_SUPPLIES) }
                             )
                         }
                         composable(
@@ -302,6 +318,7 @@ fun HearthsteadApp(
 
                             SystemDetailScreen(
                                 detailState = detailState,
+                                allSystems = uiState.systems,
                                 preferences = uiState.preferences,
                                 todayEpochDay = uiState.todayEpochDay,
                                 onNavigateBack = { navController.popBackStack() },
@@ -309,7 +326,31 @@ fun HearthsteadApp(
                                 onAddServiceLog = viewModel::addServiceLog,
                                 onDeleteServiceLog = viewModel::deleteServiceLog,
                                 onCompleteTask = { viewModel.completeTask(it) },
-                                onCycleAssignee = viewModel::cycleTaskAssignee
+                                onCycleAssignee = viewModel::cycleTaskAssignee,
+                                onToggleSupplyRestock = viewModel::toggleSupplyRestock,
+                                onAddSupply = viewModel::addSupplyItem
+                            )
+                        }
+                        composable(ROUTE_SUPPLIES) {
+                            SuppliesRestockScreen(
+                                supplies = uiState.supplies,
+                                systems = uiState.systems,
+                                preferences = uiState.preferences,
+                                onNavigateBack = { navController.popBackStack() },
+                                onToggleRestock = viewModel::toggleSupplyRestock,
+                                onAddSupply = viewModel::addSupplyItem,
+                                onDeleteSupply = viewModel::deleteSupplyItem
+                            )
+                        }
+                        composable(ROUTE_WEEKLY_WINS) {
+                            WeeklyWinsScreen(
+                                completions = uiState.historyCompletions,
+                                serviceLogs = uiState.historyServiceLogs,
+                                systems = uiState.systems,
+                                toddlerStarsThisWeek = uiState.totalToddlerStarsThisWeek,
+                                preferences = uiState.preferences,
+                                todayEpochDay = uiState.todayEpochDay,
+                                onNavigateBack = { navController.popBackStack() }
                             )
                         }
                         composable(ROUTE_HELPER) {
@@ -349,6 +390,15 @@ fun HearthsteadApp(
                     themeMode = theme
                 )
                 showSettingsDialog = false
+            },
+            onSaveReminders = { enabled, morning, evening, safety ->
+                viewModel.updateReminderSettings(
+                    remindersEnabled = enabled,
+                    morningNudgeEnabled = morning,
+                    eveningLaunchpadNudgeEnabled = evening,
+                    safetyAlertNudgeEnabled = safety
+                )
+                ReminderScheduler.syncSchedule(context, enabled)
             }
         )
     }

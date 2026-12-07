@@ -10,16 +10,20 @@ import com.example.data.local.AuroraHomeSeeder
 import com.example.data.local.HearthsteadDatabase
 import com.example.data.local.HouseholdPreferencesStore
 import com.example.data.model.HouseFloor
+import com.example.data.model.HouseholdPreferences
 import com.example.data.model.PartnerRole
+import com.example.data.model.SupplyCategory
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.remote.HearthsteadSyncClient
 import com.example.data.remote.RemoteHouseholdTask
 import com.example.data.remote.SyncPullPayload
 import com.example.data.repository.HomeLedgerRepository
+import com.example.reminders.GentleReminderEvaluator
 import com.example.ui.viewmodel.HomeLedgerViewModel
 import com.example.ui.viewmodel.TaskFilter
 import com.example.util.DateUtils
+import com.example.widget.HearthsteadWidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -730,5 +734,163 @@ class ExampleRobolectricTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `supplies starter pack, partner handoffs, and vendor receipt service logs persist cleanly`() = runTest {
+        val today = 20_500L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyHouseLayoutPackIfNeeded(db, today)
+
+        // Idempotent supplies seeding
+        AuroraHomeSeeder.applySuppliesPackIfNeeded(db)
+        AuroraHomeSeeder.applySuppliesPackIfNeeded(db)
+        val supplies = db.supplyItemDao().getAllSuppliesOnce()
+        assertEquals(12, supplies.size)
+        val furnaceSupply = supplies.first { it.name.contains("Furnace air filters") }
+        assertNotNull(furnaceSupply.systemId)
+
+        // Toggle supply restock flags low and tracks actor
+        repository.toggleSupplyRestock(furnaceSupply.id, PartnerRole.PARTNER_2)
+        val flagged = db.supplyItemDao().getById(furnaceSupply.id)!!
+        assertTrue(flagged.needsRestock)
+        assertEquals(PartnerRole.PARTNER_2, flagged.markedLowBy)
+
+        // Add custom supply
+        val customSupplyId = repository.addSupplyItem(
+            name = "PLA Filament Spool",
+            category = SupplyCategory.WORKSHOP_3D,
+            specOrSize = "1.75mm Matte Black",
+            quantityNote = "2 spools",
+            needsRestock = true,
+            markedLowBy = PartnerRole.PARTNER_1
+        )
+        assertNotNull(db.supplyItemDao().getById(customSupplyId))
+
+        // Service log with vendor + receipt base64
+        val systemId = db.homeSystemDao().getAllSystemsOnce().first().id
+        val logId = repository.addServiceLog(
+            systemId = systemId,
+            performedBy = PartnerRole.PARTNER_1,
+            summary = "Annual chimney sweep",
+            costCents = 22_500,
+            notes = "Clean flue",
+            vendorName = "Aurora Chimney Pro",
+            receiptPhotoBase64 = "ZmFrZV9yZWNlaXB0",
+            performedEpochDay = today
+        )
+        val savedLog = db.serviceLogDao().getLogById(logId)!!
+        assertEquals("Aurora Chimney Pro", savedLog.vendorName)
+        assertEquals("ZmFrZV9yZWNlaXB0", savedLog.receiptPhotoBase64)
+
+        // Partner handoff -> acknowledge -> complete clears handoff
+        val taskId = repository.addTask(
+            title = "Evening launchpad reset",
+            description = "",
+            category = TaskCategory.DAILY_CHORE,
+            season = null,
+            systemId = null,
+            assignee = PartnerRole.PARTNER_1,
+            effortPoints = 1,
+            cadenceDays = 1,
+            isQuietAfterBedtime = true,
+            houseFloor = HouseFloor.MAIN_FLOOR,
+            todayEpochDay = today
+        )
+        repository.handOffTask(taskId, PartnerRole.PARTNER_1, PartnerRole.PARTNER_2, "Brain is fried")
+        val handedOff = db.householdTaskDao().getTaskById(taskId)!!
+        assertTrue(handedOff.hasActiveHandoff)
+        assertEquals(PartnerRole.PARTNER_2, handedOff.assignee)
+        assertEquals(PartnerRole.PARTNER_1, handedOff.handoffFrom)
+        assertEquals("Brain is fried", handedOff.handoffNote)
+
+        repository.acknowledgeHandoff(taskId)
+        val acked = db.householdTaskDao().getTaskById(taskId)!!
+        assertFalse(acked.hasActiveHandoff)
+        assertEquals(PartnerRole.PARTNER_2, acked.assignee)
+
+        repository.handOffTask(taskId, PartnerRole.PARTNER_2, PartnerRole.PARTNER_1, "Kid duty")
+        repository.completeTask(taskId, PartnerRole.PARTNER_1, todayEpochDay = today)
+        val completed = db.householdTaskDao().getTaskById(taskId)!!
+        assertFalse(completed.hasActiveHandoff)
+    }
+
+    @Test
+    fun `gentle reminder evaluator silences after 7pm and widget selector respects quiet hours`() = runTest {
+        val today = 20_500L
+        val prefs = HouseholdPreferences(
+            remindersEnabled = true,
+            morningNudgeEnabled = true,
+            eveningLaunchpadNudgeEnabled = true,
+            safetyAlertNudgeEnabled = true
+        )
+        val quietMainTask = com.example.data.model.HouseholdTaskEntity(
+            id = 1L,
+            title = "Evening launchpad reset (keys, bags, shoes)",
+            description = "",
+            category = TaskCategory.DAILY_CHORE,
+            nextDueEpochDay = today,
+            isQuietAfterBedtime = true,
+            houseFloor = HouseFloor.MAIN_FLOOR,
+            isSurvivalEssential = true
+        )
+        val topFloorTask = com.example.data.model.HouseholdTaskEntity(
+            id = 2L,
+            title = "Top floor vacuum",
+            description = "",
+            category = TaskCategory.WEEKLY_CHORE,
+            nextDueEpochDay = today - 1L,
+            isQuietAfterBedtime = false,
+            houseFloor = HouseFloor.TOP_FLOOR
+        )
+        val safetySystemTask = com.example.data.model.HouseholdTaskEntity(
+            id = 3L,
+            title = "Replace MERV-11 furnace filter",
+            description = "",
+            category = TaskCategory.SYSTEM_MAINTENANCE,
+            nextDueEpochDay = today,
+            isQuietAfterBedtime = true,
+            houseFloor = HouseFloor.BASEMENT
+        )
+        val tasks = listOf(quietMainTask, topFloorTask, safetySystemTask)
+
+        // Strictly silenced at or after 7:00 PM (19:00) and before 7:00 AM
+        assertEquals(null, GentleReminderEvaluator.evaluateReminder(19, today, prefs, tasks, emptyMap()))
+        assertEquals(null, GentleReminderEvaluator.evaluateReminder(22, today, prefs, tasks, emptyMap()))
+        assertEquals(null, GentleReminderEvaluator.evaluateReminder(6, today, prefs, tasks, emptyMap()))
+
+        // Morning window fires once per day
+        val morning = GentleReminderEvaluator.evaluateReminder(8, today, prefs, tasks, emptyMap())
+        assertNotNull(morning)
+        assertEquals(GentleReminderEvaluator.SLOT_MORNING, morning!!.slotKey)
+        assertEquals(
+            null,
+            GentleReminderEvaluator.evaluateReminder(
+                9,
+                today,
+                prefs,
+                tasks,
+                mapOf(GentleReminderEvaluator.SLOT_MORNING to today)
+            )
+        )
+
+        // Mid-day safety alert fires for due system maintenance
+        val safety = GentleReminderEvaluator.evaluateReminder(12, today, prefs, tasks, emptyMap())
+        assertNotNull(safety)
+        assertEquals(GentleReminderEvaluator.SLOT_SAFETY, safety!!.slotKey)
+
+        // Pre-bedtime launchpad nudge fires at 6 PM
+        val evening = GentleReminderEvaluator.evaluateReminder(18, today, prefs, tasks, emptyMap())
+        assertNotNull(evening)
+        assertEquals(GentleReminderEvaluator.SLOT_EVENING, evening!!.slotKey)
+
+        // Widget priority selector filters out loud & Top Floor tasks during evening quiet hours
+        val quietWidgetTasks = HearthsteadWidgetUpdater.selectPriorityTasks(tasks, today, isQuietHours = true)
+        assertTrue(quietWidgetTasks.none { it.houseFloor == HouseFloor.TOP_FLOOR })
+        assertTrue(quietWidgetTasks.all { it.isQuietAfterBedtime })
+        val daytimeWidgetTasks = HearthsteadWidgetUpdater.selectPriorityTasks(tasks, today, isQuietHours = false)
+        assertEquals(3, daytimeWidgetTasks.size)
+        assertEquals(topFloorTask.id, daytimeWidgetTasks.first().id)
+    }
 }
+
 

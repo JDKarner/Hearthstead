@@ -49,6 +49,16 @@ enum class HouseFloor(
     WHOLE_HOME("Whole Home", "All Floors", "Multi-level or general household")
 }
 
+enum class SupplyCategory(val label: String) {
+    HOME_SYSTEM("Home System"),
+    CLEANING("Cleaning"),
+    KITCHEN("Kitchen"),
+    PET("Pet"),
+    MEDS_CARE("Meds & Care"),
+    WORKSHOP_3D("Workshop / 3D"),
+    OTHER("Other")
+}
+
 data class HouseholdPreferences(
     val partner1Name: String = "Partner 1",
     val partner2Name: String = "Partner 2",
@@ -65,7 +75,11 @@ data class HouseholdPreferences(
     val authenticatedUsername: String = "",
     val lastSyncedRevision: Long = 0L,
     val lastSyncedAtMs: Long = 0L,
-    val settingsUpdatedAtMs: Long = 0L
+    val settingsUpdatedAtMs: Long = 0L,
+    val remindersEnabled: Boolean = false,
+    val morningNudgeEnabled: Boolean = true,
+    val eveningLaunchpadNudgeEnabled: Boolean = true,
+    val safetyAlertNudgeEnabled: Boolean = true
 ) {
     val isServerConnected: Boolean
         get() = serverUrl.isNotBlank() && userApiKey.isNotBlank() && authenticatedRole != null
@@ -81,5 +95,11 @@ data class HouseholdPreferences(
         PartnerRole.PARTNER_2 -> partner2Name.ifBlank { "Partner 2" }
         PartnerRole.CHILD -> childName.ifBlank { toddlerName.ifBlank { "Child" } }
         PartnerRole.UNASSIGNED -> "Open to claim"
+    }
+
+    fun otherPartnerOf(role: PartnerRole): PartnerRole = when (role) {
+        PartnerRole.PARTNER_1 -> PartnerRole.PARTNER_2
+        PartnerRole.PARTNER_2 -> PartnerRole.PARTNER_1
+        else -> PartnerRole.PARTNER_1
     }
 }

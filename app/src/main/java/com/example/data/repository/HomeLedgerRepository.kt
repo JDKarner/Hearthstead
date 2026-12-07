@@ -10,6 +10,8 @@ import com.example.data.model.HouseholdPreferences
 import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
+import com.example.data.model.SupplyCategory
+import com.example.data.model.SupplyItemEntity
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.model.TaskCompletionEventEntity
@@ -35,22 +37,33 @@ class HomeLedgerRepository(
     private val logDao = database.serviceLogDao()
     private val toddlerDao = database.toddlerChoreDao()
     private val completionDao = database.taskCompletionDao()
+    private val supplyDao = database.supplyItemDao()
     val syncEngine = SyncEngine(database, preferencesStore)
 
     val preferencesFlow: Flow<HouseholdPreferences> = preferencesStore.preferencesFlow
     val allTasksFlow: Flow<List<HouseholdTaskEntity>> = taskDao.observeAllTasks()
     val allSystemsFlow: Flow<List<HomeSystemEntity>> = systemDao.observeAllSystems()
     val allToddlerChoresFlow: Flow<List<ToddlerChoreEntity>> = toddlerDao.observeAllToddlerChores()
+    val allSuppliesFlow: Flow<List<SupplyItemEntity>> = supplyDao.observeAllSupplies()
     val syncStatusFlow: StateFlow<SyncUiStatus> = syncEngine.status
 
     fun observeWeeklyCompletions(todayEpochDay: Long = DateUtils.todayEpochDay()): Flow<List<TaskCompletionEventEntity>> =
         completionDao.observeRecentCompletions(todayEpochDay - 6L)
+
+    fun observeCompletionHistory(sinceEpochDay: Long): Flow<List<TaskCompletionEventEntity>> =
+        completionDao.observeRecentCompletions(sinceEpochDay)
+
+    fun observeRecentLogsSince(sinceEpochDay: Long): Flow<List<ServiceLogEntity>> =
+        logDao.observeLogsSince(sinceEpochDay)
 
     fun observeSystemById(systemId: Long): Flow<HomeSystemEntity?> = systemDao.observeSystemById(systemId)
 
     fun observeLogsForSystem(systemId: Long): Flow<List<ServiceLogEntity>> = logDao.observeLogsForSystem(systemId)
 
     fun observeTasksForSystem(systemId: Long): Flow<List<HouseholdTaskEntity>> = taskDao.observeTasksForSystem(systemId)
+
+    fun observeSuppliesForSystem(systemId: Long): Flow<List<SupplyItemEntity>> =
+        supplyDao.observeSuppliesForSystem(systemId)
 
     suspend fun ensureSeeded() {
         AuroraHomeSeeder.seedIfEmpty(database)
@@ -81,6 +94,10 @@ class HomeLedgerRepository(
         if (!preferencesStore.isAdhdHouseholdPackApplied()) {
             AuroraHomeSeeder.applyAdhdHouseholdPackIfNeeded(database)
             preferencesStore.markAdhdHouseholdPackApplied()
+        }
+        if (!preferencesStore.isSuppliesPackApplied()) {
+            AuroraHomeSeeder.applySuppliesPackIfNeeded(database)
+            preferencesStore.markSuppliesPackApplied()
         }
     }
 
@@ -116,6 +133,20 @@ class HomeLedgerRepository(
             weeklyRewardTitle = weeklyRewardTitle,
             youngChildHelperEnabled = youngChildHelperEnabled,
             themeMode = themeMode
+        )
+    }
+
+    suspend fun updateReminderSettings(
+        remindersEnabled: Boolean,
+        morningNudgeEnabled: Boolean,
+        eveningLaunchpadNudgeEnabled: Boolean,
+        safetyAlertNudgeEnabled: Boolean
+    ) {
+        preferencesStore.updateReminderSettings(
+            remindersEnabled = remindersEnabled,
+            morningNudgeEnabled = morningNudgeEnabled,
+            eveningLaunchpadNudgeEnabled = eveningLaunchpadNudgeEnabled,
+            safetyAlertNudgeEnabled = safetyAlertNudgeEnabled
         )
     }
 
@@ -164,6 +195,10 @@ class HomeLedgerRepository(
             // while logging points to Weekly Balance and remaining restorable via Undo.
             task.copy(
                 lastCompletedEpochDay = todayEpochDay,
+                handoffFrom = null,
+                handoffTo = null,
+                handoffNote = "",
+                handoffAtMs = null,
                 deletedAtMs = nowMs,
                 updatedAtMs = nowMs,
                 needsSync = true
@@ -174,6 +209,10 @@ class HomeLedgerRepository(
                 nextDueEpochDay = nextDue,
                 lastCompletedEpochDay = todayEpochDay,
                 isSeasonalDoneThisCycle = if (task.season != null) true else task.isSeasonalDoneThisCycle,
+                handoffFrom = null,
+                handoffTo = null,
+                handoffNote = "",
+                handoffAtMs = null,
                 updatedAtMs = nowMs,
                 needsSync = true
             )
@@ -228,6 +267,54 @@ class HomeLedgerRepository(
 
     suspend fun reassignTask(taskId: Long, newAssignee: PartnerRole) {
         taskDao.updateAssignee(taskId, newAssignee, System.currentTimeMillis())
+    }
+
+    suspend fun handOffTask(
+        taskId: Long,
+        fromRole: PartnerRole,
+        toRole: PartnerRole,
+        note: String
+    ) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val sender = if (fromRole == PartnerRole.PARTNER_1 || fromRole == PartnerRole.PARTNER_2) {
+            fromRole
+        } else {
+            PartnerRole.PARTNER_1
+        }
+        val recipient = if (toRole == PartnerRole.PARTNER_1 || toRole == PartnerRole.PARTNER_2) {
+            toRole
+        } else if (sender == PartnerRole.PARTNER_1) {
+            PartnerRole.PARTNER_2
+        } else {
+            PartnerRole.PARTNER_1
+        }
+        val nowMs = System.currentTimeMillis()
+        taskDao.updateTask(
+            task.copy(
+                assignee = recipient,
+                handoffFrom = sender,
+                handoffTo = recipient,
+                handoffNote = note.trim().take(160),
+                handoffAtMs = nowMs,
+                updatedAtMs = nowMs,
+                needsSync = true
+            )
+        )
+    }
+
+    suspend fun acknowledgeHandoff(taskId: Long) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val nowMs = System.currentTimeMillis()
+        taskDao.updateTask(
+            task.copy(
+                handoffFrom = null,
+                handoffTo = null,
+                handoffNote = "",
+                handoffAtMs = null,
+                updatedAtMs = nowMs,
+                needsSync = true
+            )
+        )
     }
 
     suspend fun snoozeTaskToTomorrow(
@@ -370,6 +457,8 @@ class HomeLedgerRepository(
         summary: String,
         costCents: Int,
         notes: String,
+        vendorName: String = "",
+        receiptPhotoBase64: String = "",
         performedEpochDay: Long = DateUtils.todayEpochDay()
     ): Long {
         val actor = if (performedBy == PartnerRole.UNASSIGNED) PartnerRole.PARTNER_1 else performedBy
@@ -381,6 +470,8 @@ class HomeLedgerRepository(
                 summary = summary.trim(),
                 costCents = costCents.coerceAtLeast(0),
                 notes = notes.trim(),
+                vendorName = vendorName.trim(),
+                receiptPhotoBase64 = receiptPhotoBase64.trim(),
                 updatedAtMs = System.currentTimeMillis(),
                 needsSync = true
             )
@@ -389,6 +480,47 @@ class HomeLedgerRepository(
 
     suspend fun deleteServiceLog(logId: Long) {
         logDao.softDeleteLogById(logId, System.currentTimeMillis())
+    }
+
+    suspend fun addSupplyItem(
+        name: String,
+        category: SupplyCategory,
+        specOrSize: String = "",
+        quantityNote: String = "",
+        systemId: Long? = null,
+        needsRestock: Boolean = true,
+        markedLowBy: PartnerRole? = null
+    ): Long {
+        return supplyDao.insertSupply(
+            SupplyItemEntity(
+                name = name.trim(),
+                category = category,
+                specOrSize = specOrSize.trim(),
+                quantityNote = quantityNote.trim(),
+                systemId = systemId,
+                needsRestock = needsRestock,
+                markedLowBy = if (needsRestock) markedLowBy else null,
+                updatedAtMs = System.currentTimeMillis(),
+                needsSync = true
+            )
+        )
+    }
+
+    suspend fun toggleSupplyRestock(supplyId: Long, actorRole: PartnerRole) {
+        val existing = supplyDao.getById(supplyId) ?: return
+        val nowLow = !existing.needsRestock
+        supplyDao.updateSupply(
+            existing.copy(
+                needsRestock = nowLow,
+                markedLowBy = if (nowLow) actorRole else null,
+                updatedAtMs = System.currentTimeMillis(),
+                needsSync = true
+            )
+        )
+    }
+
+    suspend fun deleteSupplyItem(supplyId: Long) {
+        supplyDao.softDeleteById(supplyId, System.currentTimeMillis())
     }
 
     suspend fun toggleToddlerChore(choreId: Long) {

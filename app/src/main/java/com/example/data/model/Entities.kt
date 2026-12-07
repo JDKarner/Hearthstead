@@ -56,6 +56,10 @@ data class HouseholdTaskEntity(
     val houseFloor: HouseFloor = HouseFloor.WHOLE_HOME,
     val isSurvivalEssential: Boolean = false,
     val microSteps: String = "",
+    val handoffFrom: PartnerRole? = null,
+    val handoffTo: PartnerRole? = null,
+    val handoffNote: String = "",
+    val handoffAtMs: Long? = null,
     val syncId: String = UUID.randomUUID().toString(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val deletedAtMs: Long? = null,
@@ -63,6 +67,9 @@ data class HouseholdTaskEntity(
 ) {
     fun parsedMicroSteps(): List<String> =
         microSteps.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    val hasActiveHandoff: Boolean
+        get() = handoffFrom != null && handoffTo != null
 }
 
 @Entity(
@@ -85,6 +92,35 @@ data class ServiceLogEntity(
     val summary: String,
     val costCents: Int = 0,
     val notes: String = "",
+    val vendorName: String = "",
+    val receiptPhotoBase64: String = "",
+    val syncId: String = UUID.randomUUID().toString(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val deletedAtMs: Long? = null,
+    val needsSync: Boolean = true
+)
+
+@Entity(
+    tableName = "supply_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = HomeSystemEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["systemId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index(value = ["systemId"])]
+)
+data class SupplyItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val category: SupplyCategory = SupplyCategory.HOME_SYSTEM,
+    val specOrSize: String = "",
+    val quantityNote: String = "",
+    val systemId: Long? = null,
+    val needsRestock: Boolean = false,
+    val markedLowBy: PartnerRole? = null,
     val syncId: String = UUID.randomUUID().toString(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val deletedAtMs: Long? = null,

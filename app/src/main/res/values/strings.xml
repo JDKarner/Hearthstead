@@ -18,4 +18,10 @@
     <string name="action_save">Save</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_add">Add</string>
+    <string name="widget_today_description">Top 3 priority chores and quiet-hours status with 1-tap Done.</string>
+    <string name="widget_today_subtitle">Today\'s Top Focus</string>
+    <string name="widget_all_clear_pill">All Clear</string>
+    <string name="widget_empty_message">All caught up for now — rest easy!</string>
+    <string name="notif_channel_gentle_name">Gentle Household Nudges</string>
+    <string name="notif_channel_gentle_desc">Low-noise morning kickoff, evening launchpad, and home safety reminders. Silent after 7 PM.</string>
 </resources>

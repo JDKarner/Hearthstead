@@ -59,6 +59,10 @@
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="systems" id="tabBtnSystems">
           Home Systems
         </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="supplies" id="tabBtnSupplies">
+          Supplies &amp; Restock
+          <span class="tab-badge" id="lowSuppliesTabBadge" hidden>0</span>
+        </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="helper" id="tabBtnHelper">
           Helper Chores
         </button>
@@ -204,6 +208,22 @@
           </div>
           <p class="muted count-line" id="systemsCountLabel"></p>
           <div id="systemsCatalogList" class="stack-sm catalog-list"></div>
+        </section>
+      </div>
+
+      <!-- ==================== TAB 3B: SUPPLIES & RESTOCK ==================== -->
+      <div class="tab-panel stack-lg" id="panelSupplies" role="tabpanel" hidden>
+        <section class="card">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Shared Consumables &amp; Parts</span>
+              <h2>Supplies &amp; Restock List</h2>
+              <p class="muted">Track exact filter sizes, softener salt, litterbox supplies, and daily essentials. Flagging low syncs to both phones.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="addSupplyBtn">+ Add Supply</button>
+          </div>
+          <p class="muted count-line" id="suppliesCountLabel"></p>
+          <div id="suppliesCatalogList" class="stack-sm catalog-list"></div>
         </section>
       </div>
 
@@ -585,6 +605,71 @@
         <div class="row-between wrap">
           <button type="button" class="btn btn-ghost" data-close-modal="helperModal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="helperModalSubmitBtn">Save Helper Chore</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: SUPPLY EDITOR ==================== -->
+  <div class="modal-backdrop" id="supplyModal" hidden role="dialog" aria-modal="true" aria-labelledby="supplyModalTitle">
+    <div class="modal-card modal-sm">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow">Supplies &amp; Restock</span>
+          <h2 id="supplyModalTitle">Add Household Supply</h2>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close-modal="supplyModal" aria-label="Close">✕</button>
+      </div>
+
+      <form id="supplyEditorForm" class="stack">
+        <label class="field">
+          <span>Supply Name</span>
+          <input type="text" id="supplyNameInput" maxlength="140" required placeholder="e.g., Furnace Air Filters" />
+        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Category</span>
+            <select id="supplyCategoryInput">
+              <option value="HOME_SYSTEM">Home System</option>
+              <option value="CLEANING">Cleaning</option>
+              <option value="KITCHEN">Kitchen</option>
+              <option value="PET">Pet</option>
+              <option value="MEDS_CARE">Meds &amp; Care</option>
+              <option value="WORKSHOP_3D">Workshop / 3D</option>
+              <option value="OTHER">Other</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Linked Home System</span>
+            <select id="supplySystemInput">
+              <option value="">None</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Exact Size / Model / Spec</span>
+          <input type="text" id="supplySpecInput" maxlength="180" placeholder="e.g., 16x25x1 MERV-11 (2-pack)" />
+        </label>
+
+        <label class="field">
+          <span>Quantity / Store Note</span>
+          <input type="text" id="supplyQtyInput" maxlength="120" placeholder="e.g., Keep 2 spare filters in basement" />
+        </label>
+
+        <label class="toggle-row compact">
+          <input type="checkbox" id="supplyLowInput" />
+          <span>
+            <strong>Running Low (On Restock List)</strong>
+            <small>Shows up on both phones' active shopping/restock checklist</small>
+          </span>
+        </label>
+
+        <p class="error-text" id="supplyModalError" hidden></p>
+        <div class="row-between wrap">
+          <button type="button" class="btn btn-ghost" data-close-modal="supplyModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="supplyModalSubmitBtn">Save Supply</button>
         </div>
       </form>
     </div>

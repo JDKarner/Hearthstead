@@ -460,3 +460,224 @@ test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync
   }
 });
 
+test('syncs supply restock items, service log vendor/receipt photos, and task handoffs', async () => {
+  const store = new HearthsteadStore(':memory:');
+  const syncServer = createSyncServer({ store, trustProxy: false });
+  const adminServer = createAdminServer({
+    store,
+    adminPasswordEnv: 'SuppliesAdminPass2026!',
+    runCveScanFn: async () => ({
+      checkedAtMs: Date.now(),
+      nodeVersion: process.version,
+      componentsCount: 2,
+      npmDependenciesCount: 0,
+      recommendedAction: 'NONE',
+      summary: 'OK',
+      findings: [],
+      errors: []
+    })
+  });
+
+  const syncUrl = await startServer(syncServer);
+  const adminUrl = await startServer(adminServer);
+
+  try {
+    const loginRes = await fetch(`${adminUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'SuppliesAdminPass2026!' })
+    }).then((r) => r.json());
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginRes.token}`
+    };
+
+    const p1 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Joshua', role: 'PARTNER_1' })
+    }).then((r) => r.json());
+    const p2 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Cady', role: 'PARTNER_2' })
+    }).then((r) => r.json());
+
+    // Admin creates a system and a supply item linked to it
+    const sysRes = await fetch(`${adminUrl}/admin/api/systems`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Wood Burning Stove',
+        category: 'Heating',
+        condition: 'REFRESHED',
+        installEra: '1980s',
+        houseFloor: 'SUB_MAIN'
+      })
+    }).then((r) => r.json());
+    const sysSyncId = sysRes.system.syncId;
+
+    const supplyRes = await fetch(`${adminUrl}/admin/api/supplies`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Wood stove glass cleaner',
+        category: 'HOME_SYSTEM',
+        specOrSize: 'Ceramic glass cream 12 oz',
+        quantityNote: '1 bottle',
+        systemSyncId: sysSyncId,
+        needsRestock: true,
+        markedLowBy: 'PARTNER_1'
+      })
+    }).then((r) => r.json());
+    assert.equal(supplyRes.supply.name, 'Wood stove glass cleaner');
+    assert.equal(supplyRes.supply.needsRestock, true);
+
+    // Admin toggles supply stocked via PUT
+    const updatedSupply = await fetch(`${adminUrl}/admin/api/supplies/${supplyRes.supply.syncId}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ needsRestock: false })
+    }).then((r) => r.json());
+    assert.equal(updatedSupply.supply.needsRestock, false);
+
+    // Phone 1 pushes a handed-off task, a supply item, and a service log with vendor + valid receipt photo
+    const now = Date.now();
+    const validBase64 = Buffer.from('fake-jpeg-receipt-bytes').toString('base64');
+    const p1SyncRes = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p1.secretKey}` },
+      body: JSON.stringify({
+        lastSyncedRevision: 0,
+        push: {
+          tasks: [
+            {
+              syncId: 'handoff-task-1',
+              title: 'Empty automatic litterbox drawer',
+              description: '',
+              category: 'DAILY_CHORE',
+              season: null,
+              systemSyncId: null,
+              assignee: 'PARTNER_2',
+              effortPoints: 1,
+              cadenceDays: 4,
+              nextDueEpochDay: 20500,
+              lastCompletedEpochDay: null,
+              auroraTip: '',
+              isSeasonalDoneThisCycle: false,
+              isQuietAfterBedtime: true,
+              alternatesPartners: false,
+              isTemporary: false,
+              houseFloor: 'SUB_MAIN',
+              isSurvivalEssential: true,
+              microSteps: '',
+              handoffFrom: 'PARTNER_1',
+              handoffTo: 'PARTNER_2',
+              handoffNote: 'Brain is fried',
+              handoffAtMs: now,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          serviceLogs: [
+            {
+              syncId: 'log-with-receipt-1',
+              systemSyncId: sysSyncId,
+              performedEpochDay: 20500,
+              performedBy: 'PARTNER_1',
+              summary: 'Annual chimney sweep',
+              costCents: 22500,
+              notes: 'Flue clear',
+              vendorName: 'Front Range Chimney Co',
+              receiptPhotoBase64: validBase64,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          supplyItems: [
+            {
+              syncId: 'phone-supply-1',
+              name: 'Litterbox drawer liners',
+              category: 'PET',
+              specOrSize: '13-gal clear',
+              quantityNote: '2 rolls',
+              systemSyncId: null,
+              needsRestock: true,
+              markedLowBy: 'PARTNER_1',
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ]
+        }
+      })
+    });
+    assert.equal(p1SyncRes.status, 200);
+
+    // Oversized receipt (>120 KB) is strictly rejected by server
+    const oversizedBase64 = 'A'.repeat(200_000);
+    const rejectedRes = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p1.secretKey}` },
+      body: JSON.stringify({
+        lastSyncedRevision: 0,
+        push: {
+          serviceLogs: [
+            {
+              syncId: 'log-oversized-receipt',
+              systemSyncId: sysSyncId,
+              performedEpochDay: 20500,
+              performedBy: 'PARTNER_1',
+              summary: 'Oversized test',
+              costCents: 1000,
+              notes: '',
+              vendorName: 'DIY',
+              receiptPhotoBase64: oversizedBase64,
+              updatedAtMs: now + 1,
+              deletedAtMs: null
+            }
+          ]
+        }
+      })
+    });
+    assert.equal(rejectedRes.status, 400);
+
+    // Phone 2 pulls and verifies handoff, receipt photo, and supplies
+    const p2Pull = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p2.secretKey}` },
+      body: JSON.stringify({ lastSyncedRevision: 0, push: {} })
+    }).then((r) => r.json());
+
+    const pulledTask = p2Pull.pull.tasks.find((t) => t.syncId === 'handoff-task-1');
+    assert.ok(pulledTask);
+    assert.equal(pulledTask.handoffFrom, 'PARTNER_1');
+    assert.equal(pulledTask.handoffTo, 'PARTNER_2');
+    assert.equal(pulledTask.handoffNote, 'Brain is fried');
+
+    const pulledLog = p2Pull.pull.serviceLogs.find((l) => l.syncId === 'log-with-receipt-1');
+    assert.ok(pulledLog);
+    assert.equal(pulledLog.vendorName, 'Front Range Chimney Co');
+    assert.equal(pulledLog.receiptPhotoBase64, validBase64);
+
+    const rejectedLog = p2Pull.pull.serviceLogs.find((l) => l.syncId === 'log-oversized-receipt');
+    assert.equal(rejectedLog, undefined);
+
+    const pulledPhoneSupply = p2Pull.pull.supplyItems.find((s) => s.syncId === 'phone-supply-1');
+    assert.ok(pulledPhoneSupply);
+    assert.equal(pulledPhoneSupply.needsRestock, true);
+    assert.equal(pulledPhoneSupply.markedLowBy, 'PARTNER_1');
+
+    // Admin DELETE soft-deletes supply cleanly
+    const delSupply = await fetch(`${adminUrl}/admin/api/supplies/${supplyRes.supply.syncId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${loginRes.token}` }
+    });
+    assert.equal(delSupply.status, 200);
+  } finally {
+    await stopServer(syncServer);
+    await stopServer(adminServer);
+    store.close();
+  }
+});
+
+

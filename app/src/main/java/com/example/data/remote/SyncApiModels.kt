@@ -75,6 +75,10 @@ data class RemoteHouseholdTask(
     val houseFloor: String = "WHOLE_HOME",
     val isSurvivalEssential: Boolean = false,
     val microSteps: String = "",
+    val handoffFrom: String? = null,
+    val handoffTo: String? = null,
+    val handoffNote: String = "",
+    val handoffAtMs: Long? = null,
     val updatedAtMs: Long,
     val deletedAtMs: Long? = null
 )
@@ -88,6 +92,22 @@ data class RemoteServiceLog(
     val summary: String,
     val costCents: Int,
     val notes: String,
+    val vendorName: String = "",
+    val receiptPhotoBase64: String = "",
+    val updatedAtMs: Long,
+    val deletedAtMs: Long? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteSupplyItem(
+    val syncId: String,
+    val name: String,
+    val category: String = "HOME_SYSTEM",
+    val specOrSize: String = "",
+    val quantityNote: String = "",
+    val systemSyncId: String? = null,
+    val needsRestock: Boolean = false,
+    val markedLowBy: String? = null,
     val updatedAtMs: Long,
     val deletedAtMs: Long? = null
 )
@@ -137,6 +157,7 @@ data class SyncPushPayload(
     val serviceLogs: List<RemoteServiceLog> = emptyList(),
     val toddlerChores: List<RemoteToddlerChore> = emptyList(),
     val completionEvents: List<RemoteCompletionEvent> = emptyList(),
+    val supplyItems: List<RemoteSupplyItem> = emptyList(),
     val settings: RemoteSettingsPatch? = null
 )
 
@@ -152,7 +173,8 @@ data class SyncPullPayload(
     val tasks: List<RemoteHouseholdTask> = emptyList(),
     val serviceLogs: List<RemoteServiceLog> = emptyList(),
     val toddlerChores: List<RemoteToddlerChore> = emptyList(),
-    val completionEvents: List<RemoteCompletionEvent> = emptyList()
+    val completionEvents: List<RemoteCompletionEvent> = emptyList(),
+    val supplyItems: List<RemoteSupplyItem> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)

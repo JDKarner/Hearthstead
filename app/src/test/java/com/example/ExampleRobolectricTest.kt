@@ -1,0 +1,535 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.example.data.local.AuroraHomeSeeder
+import com.example.data.local.HearthsteadDatabase
+import com.example.data.local.HouseholdPreferencesStore
+import com.example.data.model.HouseFloor
+import com.example.data.model.PartnerRole
+import com.example.data.model.SystemCondition
+import com.example.data.model.TaskCategory
+import com.example.data.remote.HearthsteadSyncClient
+import com.example.data.remote.RemoteHouseholdTask
+import com.example.data.remote.SyncPullPayload
+import com.example.data.repository.HomeLedgerRepository
+import com.example.ui.viewmodel.HomeLedgerViewModel
+import com.example.ui.viewmodel.TaskFilter
+import com.example.util.DateUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    private lateinit var context: Context
+    private lateinit var db: HearthsteadDatabase
+    private lateinit var repository: HomeLedgerRepository
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, HearthsteadDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repository = HomeLedgerRepository(db, HouseholdPreferencesStore(context))
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun `read string from context`() {
+        val appName = context.getString(R.string.app_name)
+        assertEquals("Hearthstead", appName)
+    }
+
+    @Test
+    fun `seeds 1980s Aurora home systems and handles task completion with undo`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+
+        val systems = db.homeSystemDao().observeAllSystems().first()
+        assertEquals(7, systems.size)
+        val oven = systems.firstOrNull { it.name.contains("Oven", ignoreCase = true) }
+        assertNotNull(oven)
+        assertEquals(SystemCondition.AGING_WATCH, oven?.condition)
+
+        val toddlerChores = db.toddlerChoreDao().observeAllToddlerChores().first()
+        assertEquals(6, toddlerChores.size)
+
+        val tasks = db.householdTaskDao().observeAllTasks().first()
+        val softenerTask = tasks.first { it.title.contains("water softener", ignoreCase = true) }
+        val softenerSystemId = softenerTask.systemId!!
+        val logsBefore = db.serviceLogDao().observeLogsForSystem(softenerSystemId).first().size
+
+        val outcome = repository.completeTask(
+            taskId = softenerTask.id,
+            completedBy = PartnerRole.PARTNER_2,
+            optionalNote = "Added two bags of solar salt",
+            todayEpochDay = today
+        )
+        assertNotNull(outcome)
+
+        val updatedTask = db.householdTaskDao().getTaskById(softenerTask.id)!!
+        assertEquals(today + softenerTask.cadenceDays, updatedTask.nextDueEpochDay)
+        val logsAfter = db.serviceLogDao().observeLogsForSystem(softenerSystemId).first().size
+        assertEquals(logsBefore + 1, logsAfter)
+
+        repository.undoCompletion(outcome!!.eventId)
+        val restoredTask = db.householdTaskDao().getTaskById(softenerTask.id)!!
+        assertEquals(softenerTask.nextDueEpochDay, restoredTask.nextDueEpochDay)
+        val logsAfterUndo = db.serviceLogDao().observeLogsForSystem(softenerSystemId).first().size
+        assertEquals(logsBefore, logsAfterUndo)
+    }
+
+    @Test
+    fun `toddler helper chore toggles star earned today`() = runTest {
+        AuroraHomeSeeder.seedIfEmpty(db, 20_000L)
+        val initialChore = db.toddlerChoreDao().observeAllToddlerChores().first().first()
+        val startStars = initialChore.starsEarnedThisWeek
+
+        repository.toggleToddlerChore(initialChore.id)
+        val afterTap = db.toddlerChoreDao().getById(initialChore.id)!!
+        assertTrue(afterTap.completedToday)
+        assertEquals(startStars + 1, afterTap.starsEarnedThisWeek)
+
+        repository.toggleToddlerChore(initialChore.id)
+        val afterSecondTap = db.toddlerChoreDao().getById(initialChore.id)!!
+        assertEquals(false, afterSecondTap.completedToday)
+        assertEquals(startStars, afterSecondTap.starsEarnedThisWeek)
+    }
+
+    @Test
+    fun `mission viejo pack upgrades existing data non-destructively and idempotently`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+
+        // Simulate existing user service log prior to Mission Viejo update
+        val ovenId = db.homeSystemDao().getAllSystemsOnce().first { it.name.contains("Oven") }.id
+        repository.addServiceLog(
+            systemId = ovenId,
+            performedBy = PartnerRole.PARTNER_2,
+            summary = "Checked lower bake coil",
+            costCents = 0,
+            notes = "Still heating evenly",
+            performedEpochDay = today
+        )
+        val ovenLogsBefore = db.serviceLogDao().observeLogsForSystem(ovenId).first().size
+
+        // Apply Mission Viejo pack twice to prove idempotency
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+
+        val systems = db.homeSystemDao().getAllSystemsOnce()
+        assertEquals(10, systems.size)
+        val sewerTree = systems.firstOrNull { it.name == "Sewer Lateral & Former Tree Site" }
+        assertNotNull(sewerTree)
+        assertEquals(SystemCondition.AGING_WATCH, sewerTree?.condition)
+
+        val sewerLogs = db.serviceLogDao().observeLogsForSystem(sewerTree!!.id).first()
+        assertEquals(1, sewerLogs.size)
+        assertTrue(sewerLogs.first().summary.contains("Golden Rain Tree"))
+
+        // Existing user log preserved untouched
+        val ovenLogsAfter = db.serviceLogDao().observeLogsForSystem(ovenId).first().size
+        assertEquals(ovenLogsBefore, ovenLogsAfter)
+
+        val tasks = db.householdTaskDao().getAllTasksOnce()
+        assertTrue(tasks.any { it.title.contains("vinyl/aluminum siding", ignoreCase = true) })
+        assertTrue(tasks.none { it.title == "Inspect south & west window caulk and trim" })
+        assertTrue(tasks.any { it.title.contains("Oct 15") && it.auroraTip.contains("Oct 15") })
+        assertTrue(tasks.any { it.title.contains("Golden Rain Tree", ignoreCase = true) })
+        assertEquals(1, tasks.count { it.title.contains("Golden Rain Tree", ignoreCase = true) })
+        assertTrue(tasks.any { it.title.contains("tri-level HVAC registers for summer", ignoreCase = true) })
+    }
+
+    @Test
+    fun `quiet partner 2 pack tags weekday after-bedtime chores idempotently`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+
+        // Apply twice to confirm idempotency
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+
+        val tasks = db.householdTaskDao().getAllTasksOnce()
+        val cadyWeekdayChores = tasks.filter {
+            it.assignee == PartnerRole.PARTNER_2 && it.cadenceDays <= 7 && it.title != "Toddler bath & bedtime routine"
+        }
+        assertTrue(cadyWeekdayChores.isNotEmpty())
+        assertTrue(cadyWeekdayChores.all { it.isQuietAfterBedtime })
+        assertTrue(tasks.any { it.title.contains("Quiet laundry fold", ignoreCase = true) })
+        assertTrue(tasks.any { it.title == "Quiet kitchen wipe-down & dishwasher load" && it.assignee == PartnerRole.PARTNER_2 })
+
+        val lunchPrep = tasks.filter { it.title == "Toddler lunch & snack prep" }
+        assertEquals(1, lunchPrep.size)
+        assertEquals(PartnerRole.PARTNER_1, lunchPrep.first().assignee)
+    }
+
+    @Test
+    fun `chore division assigns Joshua and Cady cleanly and auto-alternates floors with undo`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyChoreDivisionIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyChoreDivisionIfNeeded(db, today)
+
+        val tasks = db.householdTaskDao().getAllTasksOnce()
+        val dinner = tasks.first { it.title == "Cook family dinner & kitchen prep" }
+        val groceries = tasks.first { it.title == "Weekly meal plan & grocery run" }
+        val bedtime = tasks.first { it.title == "Toddler bath & bedtime routine" }
+        val toys = tasks.first { it.title == "Quiet living room toy reset & wipe" }
+        val floors = tasks.first { it.title == "Vacuum & mop high-traffic floors" }
+        val bathrooms = tasks.first { it.title == "Bathrooms scrub & mirror wipe" }
+
+        assertEquals(PartnerRole.PARTNER_1, dinner.assignee)
+        assertEquals(PartnerRole.PARTNER_1, groceries.assignee)
+        assertEquals(PartnerRole.PARTNER_1, bedtime.assignee)
+        assertEquals(PartnerRole.PARTNER_2, toys.assignee)
+        assertTrue(toys.isQuietAfterBedtime)
+
+        assertEquals(PartnerRole.PARTNER_1, floors.assignee)
+        assertTrue(floors.alternatesPartners)
+        assertEquals(PartnerRole.PARTNER_2, bathrooms.assignee)
+        assertTrue(bathrooms.alternatesPartners)
+
+        // Completing floors flips next turn to Cady (PARTNER_2)
+        val outcome = repository.completeTask(floors.id, PartnerRole.PARTNER_1, todayEpochDay = today)
+        assertNotNull(outcome)
+        assertTrue(outcome!!.didAlternate)
+        assertEquals(PartnerRole.PARTNER_2, outcome.nextAssignee)
+        assertEquals(PartnerRole.PARTNER_2, db.householdTaskDao().getTaskById(floors.id)!!.assignee)
+
+        // Undo restores assignee cleanly back to Joshua (PARTNER_1)
+        repository.undoCompletion(outcome.eventId)
+        assertEquals(PartnerRole.PARTNER_1, db.householdTaskDao().getTaskById(floors.id)!!.assignee)
+    }
+
+    @Test
+    fun `offline tombstones, sync delta merge with child role, and HTTPS URL enforcement work cleanly`() = runTest {
+        val today = 20_000L
+        val taskId = repository.addTask(
+            title = "Put away backpack",
+            description = "Hang backpack on mudroom hook",
+            category = TaskCategory.DAILY_CHORE,
+            season = null,
+            systemId = null,
+            assignee = PartnerRole.CHILD,
+            effortPoints = 1,
+            cadenceDays = 1,
+            todayEpochDay = today
+        )
+        val created = db.householdTaskDao().getTaskById(taskId)!!
+        assertEquals(PartnerRole.CHILD, created.assignee)
+        assertTrue(created.needsSync)
+
+        // Soft delete hides from active flow but keeps tombstone dirty for sync
+        repository.deleteTask(taskId)
+        assertTrue(db.householdTaskDao().observeAllTasks().first().none { it.id == taskId })
+        assertTrue(db.householdTaskDao().getDirtyTasks().any { it.syncId == created.syncId && it.deletedAtMs != null })
+
+        // Remote delta merge applies a new Child task from server cleanly
+        val remoteNow = System.currentTimeMillis() + 5_000L
+        repository.syncEngine.mergePullPayload(
+            SyncPullPayload(
+                tasks = listOf(
+                    RemoteHouseholdTask(
+                        syncId = "remote-child-task-1",
+                        title = "Feed family pet",
+                        description = "Evening scoop before dinner",
+                        category = TaskCategory.DAILY_CHORE.name,
+                        season = null,
+                        systemSyncId = null,
+                        assignee = PartnerRole.CHILD.name,
+                        effortPoints = 1,
+                        cadenceDays = 1,
+                        nextDueEpochDay = today,
+                        lastCompletedEpochDay = null,
+                        auroraTip = "",
+                        isSeasonalDoneThisCycle = false,
+                        isQuietAfterBedtime = false,
+                        alternatesPartners = false,
+                        updatedAtMs = remoteNow,
+                        deletedAtMs = null
+                    )
+                )
+            )
+        )
+
+        val merged = db.householdTaskDao().getTaskBySyncId("remote-child-task-1")
+        assertNotNull(merged)
+        assertEquals(PartnerRole.CHILD, merged!!.assignee)
+        assertFalse(merged.needsSync)
+
+        // External HTTP URLs are rejected; HTTPS external subdomains and localhost dev URLs succeed
+        assertTrue(HearthsteadSyncClient.normalizeAndValidateServerUrl("http://hearthstead.example.com").isFailure)
+        assertTrue(HearthsteadSyncClient.normalizeAndValidateServerUrl("https://hearthstead.example.com/").isSuccess)
+        assertTrue(HearthsteadSyncClient.normalizeAndValidateServerUrl("http://10.0.2.2:3480").isSuccess)
+    }
+
+    @Test
+    fun `temporary phone task logs effort points, archives on completion, and restores on undo`() = runTest {
+        val today = 20_000L
+        val tempId = repository.addTask(
+            title = "Pick up furnace filters at hardware store",
+            description = "Grab two 16x25x1 MERV-11 filters",
+            category = TaskCategory.WEEKLY_CHORE,
+            season = null,
+            systemId = null,
+            assignee = PartnerRole.PARTNER_1,
+            effortPoints = 2,
+            cadenceDays = 7,
+            isTemporary = true,
+            todayEpochDay = today
+        )
+
+        val created = db.householdTaskDao().getTaskById(tempId)!!
+        assertTrue(created.isTemporary)
+        assertTrue(db.householdTaskDao().observeAllTasks().first().any { it.id == tempId })
+
+        val outcome = repository.completeTask(tempId, PartnerRole.PARTNER_1, todayEpochDay = today)
+        assertNotNull(outcome)
+        assertTrue(outcome!!.wasTemporaryArchived)
+
+        // Archived from active task list, while completion event persists for Weekly Balance
+        assertTrue(db.householdTaskDao().observeAllTasks().first().none { it.id == tempId })
+        val completions = db.taskCompletionDao().observeRecentCompletions(today - 6L).first()
+        assertTrue(completions.any { it.id == outcome.eventId && it.effortPoints == 2 })
+
+        // Undo restores temporary task back into active list
+        repository.undoCompletion(outcome.eventId)
+        val restored = db.householdTaskDao().getTaskById(tempId)!!
+        assertEquals(null, restored.deletedAtMs)
+        assertTrue(db.householdTaskDao().observeAllTasks().first().any { it.id == tempId })
+    }
+
+    @Test
+    fun `expanded catalog pack adds garage door system, everyday chores, and 1980s safety maintenance idempotently`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyChoreDivisionIfNeeded(db, today)
+
+        // Apply twice to prove idempotency
+        AuroraHomeSeeder.applyExpandedCatalogPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyExpandedCatalogPackIfNeeded(db, today)
+
+        val systems = db.homeSystemDao().getAllSystemsOnce()
+        val garageSystems = systems.filter { it.name == "Garage Door & Opener" }
+        assertEquals(1, garageSystems.size)
+        assertEquals("garage", garageSystems.first().iconKey)
+
+        val tasks = db.householdTaskDao().getAllTasksOnce()
+        val expectedTitles = listOf(
+            "Morning dishwasher unload",
+            "Weekly fridge purge & leftovers check",
+            "Partner 1 weekend laundry (wash, dry & fold)",
+            "Partner 2 weekend laundry (wash, dry & fold)",
+            "Bath & hand towel swap",
+            "Bed sheet swap & wash",
+            "Lawn care: mow, edge & weed",
+            "Snow shoveling & driveway/sidewalk de-icing",
+            "Test garage door safety sensors & lube rollers",
+            "Inspect washer hoses, under-sink valves & AC drain line",
+            "Clean bathroom exhaust fans & inspect tub/shower caulk"
+        )
+        for (title in expectedTitles) {
+            assertEquals("Expected exactly 1 task titled '$title'", 1, tasks.count { it.title == title })
+        }
+
+        val garageTask = tasks.first { it.title == "Test garage door safety sensors & lube rollers" }
+        assertEquals(garageSystems.first().id, garageTask.systemId)
+        val snowTask = tasks.first { it.title == "Snow shoveling & driveway/sidewalk de-icing" }
+        assertTrue(snowTask.auroraTip.contains("24 hours"))
+    }
+
+    @Test
+    fun `house layout pack adds litterbox, wood stove, server room, backfills floors, and keeps Open chores open`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyChoreDivisionIfNeeded(db, today)
+        AuroraHomeSeeder.applyExpandedCatalogPackIfNeeded(db, today)
+
+        // Apply twice to prove idempotency
+        AuroraHomeSeeder.applyHouseLayoutPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyHouseLayoutPackIfNeeded(db, today)
+
+        val systems = db.homeSystemDao().getAllSystemsOnce()
+        val litterbox = systems.filter { it.name == "Automatic Litterbox" }
+        val woodStove = systems.filter { it.name == "Wood Burning Stove & Chimney" }
+        val serverRoom = systems.filter { it.name == "Home Server Rack & 3D Printer Room" }
+        assertEquals(1, litterbox.size)
+        assertEquals(HouseFloor.SUB_MAIN, litterbox.first().houseFloor)
+        assertEquals("litterbox", litterbox.first().iconKey)
+        assertEquals(1, woodStove.size)
+        assertEquals(HouseFloor.SUB_MAIN, woodStove.first().houseFloor)
+        assertEquals(1, serverRoom.size)
+        assertEquals(HouseFloor.BASEMENT, serverRoom.first().houseFloor)
+
+        // Verify backfill of pre-existing systems
+        assertEquals(HouseFloor.MAIN_FLOOR, systems.first { it.name == "Dishwasher" }.houseFloor)
+        assertEquals(HouseFloor.BASEMENT, systems.first { it.name == "Furnace & Central AC" }.houseFloor)
+        assertEquals(HouseFloor.EXTERIOR_GARAGE, systems.first { it.name == "Garage Door & Opener" }.houseFloor)
+
+        val tasks = db.householdTaskDao().getAllTasksOnce()
+        val emptyLitter = tasks.first { it.title == "Empty automatic litterbox drawer & top off litter" }
+        assertEquals(4, emptyLitter.cadenceDays)
+        assertEquals(PartnerRole.UNASSIGNED, emptyLitter.assignee)
+        assertEquals(HouseFloor.SUB_MAIN, emptyLitter.houseFloor)
+        assertTrue(emptyLitter.isQuietAfterBedtime)
+        assertEquals(litterbox.first().id, emptyLitter.systemId)
+
+        val deepCleanLitter = tasks.first { it.title == "Deep-clean automatic litterbox globe, sensors & carbon filter" }
+        assertEquals(30, deepCleanLitter.cadenceDays)
+        assertEquals(PartnerRole.UNASSIGNED, deepCleanLitter.assignee)
+        assertEquals(HouseFloor.SUB_MAIN, deepCleanLitter.houseFloor)
+
+        assertEquals(1, tasks.count { it.title == "Empty wood stove ash pan, clean glass & sweep hearth" })
+        assertEquals(1, tasks.count { it.title == "Annual chimney sweep, creosote & door gasket inspection" })
+        assertEquals(1, tasks.count { it.title == "Clean server/PC dust filters, test UPS & check 3D printer safety" })
+        assertEquals(1, tasks.count { it.title == "Main Floor open coat closet, entryway & play-kitchen reset" })
+        assertEquals(1, tasks.count { it.title == "Sub-Main desks, craft room tidy & standing shower scrub" })
+
+        // Backfilled pre-existing chore floors
+        assertEquals(HouseFloor.TOP_FLOOR, tasks.first { it.title == "Bed sheet swap & wash" }.houseFloor)
+        assertEquals(HouseFloor.MAIN_FLOOR, tasks.first { it.title == "Morning dishwasher unload" }.houseFloor)
+        assertEquals(HouseFloor.BASEMENT, tasks.first { it.title == "Partner 1 weekend laundry (wash, dry & fold)" }.houseFloor)
+
+        // Completing an Open (UNASSIGNED) 4-day chore credits Partner 2 while keeping assignee Open
+        val outcome = repository.completeTask(emptyLitter.id, PartnerRole.PARTNER_2, todayEpochDay = today)
+        assertNotNull(outcome)
+        val afterComplete = db.householdTaskDao().getTaskById(emptyLitter.id)!!
+        assertEquals(PartnerRole.UNASSIGNED, afterComplete.assignee)
+        assertEquals(today + 4L, afterComplete.nextDueEpochDay)
+        val completions = db.taskCompletionDao().observeRecentCompletions(today - 6L).first()
+        assertTrue(completions.any { it.id == outcome!!.eventId && it.completedBy == PartnerRole.PARTNER_2 && it.effortPoints == 1 })
+
+        // Undo restores due date cleanly
+        repository.undoCompletion(outcome!!.eventId)
+        val restored = db.householdTaskDao().getTaskById(emptyLitter.id)!!
+        assertEquals(emptyLitter.nextDueEpochDay, restored.nextDueEpochDay)
+        assertEquals(PartnerRole.UNASSIGNED, restored.assignee)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `after-7pm quiet guard hides loud and top floor tasks until bypassed and floor filter narrows list`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val viewModelStore = ViewModelStore()
+        try {
+            val today = DateUtils.todayEpochDay()
+            repository.addTask(
+                title = "Top floor quiet towel swap",
+                description = "",
+                category = TaskCategory.WEEKLY_CHORE,
+                season = null,
+                systemId = null,
+                assignee = PartnerRole.PARTNER_2,
+                effortPoints = 1,
+                cadenceDays = 7,
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.TOP_FLOOR,
+                todayEpochDay = today
+            )
+            repository.addTask(
+                title = "Basement loud laundry",
+                description = "",
+                category = TaskCategory.WEEKLY_CHORE,
+                season = null,
+                systemId = null,
+                assignee = PartnerRole.PARTNER_1,
+                effortPoints = 2,
+                cadenceDays = 7,
+                isQuietAfterBedtime = false,
+                houseFloor = HouseFloor.BASEMENT,
+                todayEpochDay = today
+            )
+            repository.addTask(
+                title = "Sub-Main quiet litterbox drawer",
+                description = "",
+                category = TaskCategory.WEEKLY_CHORE,
+                season = null,
+                systemId = null,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 4,
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.SUB_MAIN,
+                todayEpochDay = today
+            )
+
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return HomeLedgerViewModel(repository, eveningQuietProvider = { true }) as T
+                }
+            }
+            val vm = ViewModelProvider(viewModelStore, factory)[HomeLedgerViewModel::class.java]
+
+            val afterSevenState = vm.uiState.first {
+                !it.isLoading && it.allTasks.any { t -> t.title == "Sub-Main quiet litterbox drawer" }
+            }
+            assertTrue(afterSevenState.isEveningQuietHours)
+            assertFalse(afterSevenState.eveningQuietBypassed)
+            // Top floor task & loud basement task must be hidden; quiet Sub-Main task remains visible
+            assertTrue(afterSevenState.todayTasks.any { it.title == "Sub-Main quiet litterbox drawer" })
+            assertTrue(afterSevenState.todayTasks.none { it.title == "Top floor quiet towel swap" })
+            assertTrue(afterSevenState.todayTasks.none { it.title == "Basement loud laundry" })
+            assertTrue(afterSevenState.hiddenByEveningQuietCount >= 2)
+
+            // Floor filter narrows to SUB_MAIN only
+            vm.selectFloor(HouseFloor.SUB_MAIN)
+            val subMainState = vm.uiState.first { it.selectedFloor == HouseFloor.SUB_MAIN }
+            assertTrue(subMainState.todayTasks.all { it.houseFloor == HouseFloor.SUB_MAIN })
+
+            // Clearing floor filter and toggling Show All reveals Top Floor & loud tasks
+            vm.selectFloor(null)
+            vm.toggleEveningQuietBypass()
+            val bypassedState = vm.uiState.first { it.selectedFloor == null && it.eveningQuietBypassed }
+            assertTrue(bypassedState.todayTasks.any { it.title == "Top floor quiet towel swap" })
+            assertTrue(bypassedState.todayTasks.any { it.title == "Basement loud laundry" })
+
+            // Quiet chip explicitly excludes Top Floor even when bypass is active
+            vm.selectFilter(TaskFilter.QUIET)
+            val quietChipState = vm.uiState.first { it.selectedFilter == TaskFilter.QUIET }
+            assertTrue(quietChipState.todayTasks.none { it.houseFloor == HouseFloor.TOP_FLOOR })
+        } finally {
+            viewModelStore.clear()
+            Dispatchers.resetMain()
+        }
+    }
+}

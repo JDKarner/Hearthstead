@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Hearthstead-Sync</Name>
+  <Repository>hearthstead-sync:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>Hearthstead self-hosted home maintenance sync server. Exposes Public Sync API on port 3480 (proxy via HTTPS subdomain) and Private LAN-Only Admin WebUI with live CVE monitoring on port 3481 (do NOT expose port 3481 externally).</Overview>
+  <Category>Productivity: HomeAutomation:</Category>
+  <WebUI>http://[IP]:[PORT:3481]</WebUI>
+  <Icon/>
+  <ExtraParams>--security-opt no-new-privileges:true</ExtraParams>
+  <Config Name="Public Sync API Port (Reverse Proxy Target)" Target="3480" Default="3480" Mode="tcp" Description="Point your HTTPS reverse proxy (Nginx Proxy Manager / SWAG / Cloudflare Tunnel) ONLY to this port." Type="Port" Display="always" Required="true" Mask="false">3480</Config>
+  <Config Name="Private LAN Admin WebUI Port (DO NOT EXPOSE)" Target="3481" Default="3481" Mode="tcp" Description="LAN-only Admin Console for user secret keys, Young Child Helper toggle, Maintenance Mode, and CVE alerts. Never expose externally." Type="Port" Display="always" Required="true" Mask="false">3481</Config>
+  <Config Name="Appdata Storage (/data)" Target="/data" Default="/mnt/user/appdata/hearthstead" Mode="rw" Description="Persistent SQLite database folder on Unraid appdata share." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/hearthstead</Config>
+  <Config Name="Admin Password (Optional)" Target="ADMIN_PASSWORD" Default="" Mode="" Description="Optional strong password for the LAN Admin WebUI. Leave blank to set it on first visit." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Partner 1 Default Name" Target="PARTNER_1_NAME" Default="Partner 1" Mode="" Description="Initial display name for Partner 1 (editable anytime in Admin WebUI)." Type="Variable" Display="always" Required="false" Mask="false">Partner 1</Config>
+  <Config Name="Partner 2 Default Name" Target="PARTNER_2_NAME" Default="Partner 2" Mode="" Description="Initial display name for Partner 2 (editable anytime in Admin WebUI)." Type="Variable" Display="always" Required="false" Mask="false">Partner 2</Config>
+  <Config Name="Trust Reverse Proxy Headers" Target="TRUST_PROXY" Default="true" Mode="" Description="Enable so per-IP rate limiting reads real client IP from X-Forwarded-For / CF-Connecting-IP." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="CVE Scan Interval (Hours)" Target="CVE_SCAN_INTERVAL_HOURS" Default="12" Mode="" Description="How often to check Node.js security releases and OSV advisories." Type="Variable" Display="advanced" Required="false" Mask="false">12</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Unraid user ID (nobody = 99)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Unraid group ID (users = 100)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Timezone" Target="TZ" Default="America/Denver" Mode="" Description="Local timezone for logs and maintenance timestamps." Type="Variable" Display="advanced" Required="false" Mask="false">America/Denver</Config>
+</Container>

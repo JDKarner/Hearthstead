@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Hearthstead</string>
+    <string name="app_tagline">Mission Viejo 1980s Tri-Level Ledger</string>
+    <string name="nav_today">Today</string>
+    <string name="nav_seasonal">Seasonal</string>
+    <string name="nav_systems">Systems</string>
+    <string name="nav_helper">Helper</string>
+    <string name="cd_settings">Household settings</string>
+    <string name="cd_add_task">Add chore or maintenance task</string>
+    <string name="cd_add_system">Add home system or appliance</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_hero_banner">1980s Colorado craftsman home with Front Range foothills</string>
+    <string name="cd_helper_banner">Wooden toy blocks, watering can, houseplant, and gold stars</string>
+    <string name="cd_toggle_complete">Mark task complete</string>
+    <string name="cd_reassign_task">Reassign task</string>
+    <string name="cd_delete_task">Delete task</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_add">Add</string>
+</resources>

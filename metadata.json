@@ -1,0 +1,6 @@
+{
+  "name": "Hearthstead",
+  "description": "Warm craftsman household chore divider, 3-year-old mini helper star chart, and 1980s Aurora Colorado home maintenance and appliance logbook.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hearthstead Admin Console (LAN Only)</title>
+  <link rel="stylesheet" href="/admin.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">H</div>
+        <div>
+          <h1>Hearthstead Admin</h1>
+          <p class="subtitle">Private LAN Control Panel · Port 3481</p>
+        </div>
+      </div>
+      <div class="topbar-actions" id="topbarActions" hidden>
+        <span class="pill" id="maintenancePill">Sync Active</span>
+        <button type="button" class="btn btn-secondary" id="refreshBtn">Refresh</button>
+        <button type="button" class="btn btn-ghost" id="logoutBtn">Sign Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Auth / First-Run Setup View -->
+    <section class="card auth-card" id="authCard">
+      <h2 id="authTitle">Sign In to Admin Console</h2>
+      <p class="muted" id="authDescription">
+        This admin console should stay private on your home LAN. Never expose port 3481 through your external subdomain.
+      </p>
+      <form id="authForm" class="stack">
+        <label class="field">
+          <span>Admin Password</span>
+          <input type="password" id="adminPasswordInput" autocomplete="current-password" required minlength="6" />
+        </label>
+        <label class="field" id="confirmPasswordField" hidden>
+          <span>Confirm Admin Password (min 10 characters)</span>
+          <input type="password" id="adminPasswordConfirmInput" autocomplete="new-password" />
+        </label>
+        <p class="error-text" id="authError" hidden></p>
+        <button type="submit" class="btn btn-primary" id="authSubmitBtn">Sign In</button>
+      </form>
+    </section>
+
+    <!-- Main Dashboard -->
+    <div id="dashboardView" class="stack-lg" hidden>
+      <!-- Tab Navigation -->
+      <nav class="tab-bar" role="tablist" aria-label="Admin sections">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="overview" id="tabBtnOverview">
+          Overview &amp; Security
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tasks" id="tabBtnTasks">
+          Chores &amp; Maintenance
+          <span class="tab-badge" id="tempTasksTabBadge" hidden>0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="systems" id="tabBtnSystems">
+          Home Systems
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="helper" id="tabBtnHelper">
+          Helper Chores
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="users" id="tabBtnUsers">
+          Users &amp; Settings
+        </button>
+      </nav>
+
+      <!-- Global Catalog Status Toast / Error -->
+      <div class="status-banner" id="globalNotice" hidden role="status"></div>
+
+      <!-- ==================== TAB 1: OVERVIEW & SECURITY ==================== -->
+      <div class="tab-panel stack-lg" id="panelOverview" role="tabpanel">
+        <!-- Quick Pending Temp Tasks Notice -->
+        <section class="card temp-alert-card" id="overviewTempAlert" hidden>
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Phone-Added Temporary Tasks</span>
+              <h3 id="overviewTempTitle">Temporary tasks waiting for review</h3>
+              <p class="muted">Promote any recurring phone-added task into the permanent schedule or adjust its cadence.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="jumpToTempTasksBtn">Review Temp Tasks</button>
+          </div>
+        </section>
+
+        <!-- CVE Security Monitor Banner -->
+        <section class="card cve-banner" id="cveBanner">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Infrastructure Security &amp; CVE Monitor</span>
+              <h2 id="cveHeadline">Checking security advisories...</h2>
+              <p class="muted" id="cveSummary"></p>
+            </div>
+            <div class="row wrap">
+              <button type="button" class="btn btn-secondary" id="scanCveBtn">Scan CVEs Now</button>
+              <button type="button" class="btn btn-danger" id="toggleMaintenanceBtn">Enable Maintenance Mode</button>
+            </div>
+          </div>
+          <div class="meta-strip" id="cveMetaStrip"></div>
+          <div id="cveFindingsList" class="stack-sm"></div>
+        </section>
+
+        <!-- Recent Security & Sync Audit Feed -->
+        <section class="card">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Security Telemetry</span>
+              <h2>Recent Audit &amp; Sync Activity</h2>
+            </div>
+            <span class="muted" id="serverStatsLabel"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Event</th>
+                  <th>Actor</th>
+                  <th>IP</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== TAB 2: CHORES & MAINTENANCE ==================== -->
+      <div class="tab-panel stack-lg" id="panelTasks" role="tabpanel" hidden>
+        <!-- Highlighted Temp Queue -->
+        <section class="card temp-queue-card" id="tempTasksSection" hidden>
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Phone-Added Temporary Queue</span>
+              <h2>Promote Temporary Tasks to Permanent</h2>
+              <p class="muted">
+                Tasks added on parent phones start as one-off temporary tasks. Promote any of them to set a recurrence cadence, assignee, or linked home system.
+              </p>
+            </div>
+            <span class="pill warn" id="tempTasksCountPill">0 Temp</span>
+          </div>
+          <div id="tempTasksList" class="stack-sm catalog-list"></div>
+        </section>
+
+        <!-- Full Chores & Maintenance Catalog -->
+        <section class="card">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Synced Household Catalog</span>
+              <h2>Chores &amp; Home Maintenance</h2>
+              <p class="muted">Add, edit, reschedule, or remove recurring chores, Mission Viejo system maintenance, and Colorado seasonal tasks.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="addTaskBtn">+ Add Chore / Maintenance</button>
+          </div>
+
+          <div class="toolbar">
+            <input type="search" id="taskSearchInput" placeholder="Search title, notes, or Aurora tip..." aria-label="Search tasks" />
+            <select id="taskCategoryFilter" aria-label="Filter by category">
+              <option value="ALL">All Categories</option>
+              <option value="TEMPORARY">Temporary Only</option>
+              <option value="DAILY_CHORE">Daily Chores</option>
+              <option value="WEEKLY_CHORE">Weekly Chores</option>
+              <option value="SYSTEM_MAINTENANCE">System Maintenance</option>
+              <option value="SEASONAL_AURORA">Seasonal (Aurora)</option>
+              <option value="QUIET">Quiet After Bedtime</option>
+              <option value="ALTERNATING">Alternates Partners</option>
+            </select>
+            <select id="taskAssigneeFilter" aria-label="Filter by assignee">
+              <option value="ALL">All Assignees</option>
+              <option value="PARTNER_1">Partner 1</option>
+              <option value="PARTNER_2">Partner 2</option>
+              <option value="CHILD">Child</option>
+              <option value="UNASSIGNED">Open / Shared</option>
+            </select>
+            <select id="taskFloorFilter" aria-label="Filter by floor">
+              <option value="ALL">All Floors</option>
+              <option value="TOP_FLOOR">Top Floor</option>
+              <option value="MAIN_FLOOR">Main Floor</option>
+              <option value="SUB_MAIN">Sub-Main</option>
+              <option value="BASEMENT">Basement</option>
+              <option value="EXTERIOR_GARAGE">Exterior &amp; Garage</option>
+              <option value="WHOLE_HOME">Whole Home</option>
+            </select>
+          </div>
+
+          <p class="muted count-line" id="tasksCountLabel"></p>
+          <div id="tasksCatalogList" class="stack-sm catalog-list"></div>
+        </section>
+      </div>
+
+      <!-- ==================== TAB 3: HOME SYSTEMS ==================== -->
+      <div class="tab-panel stack-lg" id="panelSystems" role="tabpanel" hidden>
+        <section class="card">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">1980s Mission Viejo Home Ledger</span>
+              <h2>Home Systems &amp; Appliances</h2>
+              <p class="muted">Track appliances, filter sizes, install eras, and safety watch notes synced to every family phone.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="addSystemBtn">+ Add Home System</button>
+          </div>
+          <p class="muted count-line" id="systemsCountLabel"></p>
+          <div id="systemsCatalogList" class="stack-sm catalog-list"></div>
+        </section>
+      </div>
+
+      <!-- ==================== TAB 4: HELPER CHORES ==================== -->
+      <div class="tab-panel stack-lg" id="panelHelper" role="tabpanel" hidden>
+        <section class="card">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Young Child Helper Mode</span>
+              <h2>Toddler &amp; Little Helper Chores</h2>
+              <p class="muted" id="helperModeHint">
+                Suggested helper chores displayed in the Star Jar on parent phones while Young Child Helper Mode is active.
+              </p>
+            </div>
+            <button type="button" class="btn btn-primary" id="addHelperBtn">+ Add Helper Chore</button>
+          </div>
+          <p class="muted count-line" id="helperCountLabel"></p>
+          <div id="helperCatalogList" class="stack-sm catalog-list"></div>
+        </section>
+      </div>
+
+      <!-- ==================== TAB 5: USERS & SETTINGS ==================== -->
+      <div class="tab-panel stack-lg" id="panelUsers" role="tabpanel" hidden>
+        <!-- Show-Once Secret Key Reveal Box -->
+        <section class="card key-reveal" id="keyRevealCard" hidden>
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">One-Time Secret Key</span>
+              <h3 id="keyRevealTitle">Copy Secret Key Now</h3>
+              <p class="muted">For security, Hearthstead only stores a salted HMAC hash. This raw key will not be shown again.</p>
+            </div>
+            <button type="button" class="btn btn-ghost" id="dismissKeyBtn">Dismiss</button>
+          </div>
+          <div class="key-box">
+            <code id="keyRevealValue"></code>
+            <button type="button" class="btn btn-primary" id="copyKeyBtn">Copy Key</button>
+          </div>
+        </section>
+
+        <!-- Family Users & Per-User Secret Keys -->
+        <section class="card">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Household Access &amp; Secret Keys</span>
+              <h2>Family Users</h2>
+              <p class="muted">Assign usernames to Partner 1, Partner 2, and optional Child accounts. Each phone connects with its own secret key.</p>
+            </div>
+          </div>
+
+          <div id="usersList" class="stack-sm users-list"></div>
+
+          <hr class="divider" />
+          <h3>Add Household Member</h3>
+          <form id="addUserForm" class="inline-form">
+            <label class="field">
+              <span>Display Name</span>
+              <input type="text" id="newUserName" placeholder="e.g., Joshua, Cady, or Child" maxlength="40" required />
+            </label>
+            <label class="field">
+              <span>Role</span>
+              <select id="newUserRole">
+                <option value="PARTNER_1">Partner 1</option>
+                <option value="PARTNER_2">Partner 2</option>
+                <option value="CHILD">Child (Personalized Chores)</option>
+              </select>
+            </label>
+            <button type="submit" class="btn btn-primary align-end">Create User &amp; Mint Key</button>
+          </form>
+          <p class="error-text" id="userActionError" hidden></p>
+        </section>
+
+        <!-- Household Settings & Young Child Helper Mode -->
+        <section class="card">
+          <span class="eyebrow">Synced Household Preferences</span>
+          <h2>Young Child Helper Mode &amp; Rewards</h2>
+          <p class="muted">
+            Keep Young Child Helper Mode enabled while your child is too young for their own phone. Turn it off later when they graduate to a personal Child login.
+          </p>
+          <form id="settingsForm" class="stack">
+            <label class="toggle-row">
+              <input type="checkbox" id="youngChildToggle" />
+              <span>
+                <strong>Young Child Helper Mode (Toddler Star Jar)</strong>
+                <small>Shows suggested toddler helper chores and star jar on parent phones.</small>
+              </span>
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>Young Child / Helper Name</span>
+                <input type="text" id="toddlerNameInput" maxlength="40" required />
+              </label>
+              <label class="field">
+                <span>Weekly Star Goal (3–30)</span>
+                <input type="number" id="starGoalInput" min="3" max="30" required />
+              </label>
+            </div>
+            <label class="field">
+              <span>Weekly Reward</span>
+              <input type="text" id="rewardTitleInput" maxlength="80" required />
+            </label>
+            <div class="row-between wrap">
+              <span class="muted" id="settingsSavedNote"></span>
+              <button type="submit" class="btn btn-primary">Save &amp; Sync Settings</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- ==================== MODAL: TASK EDITOR & PROMOTE ==================== -->
+  <div class="modal-backdrop" id="taskModal" hidden role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
+    <div class="modal-card">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow" id="taskModalEyebrow">Catalog Editor</span>
+          <h2 id="taskModalTitle">Add Chore or Maintenance Task</h2>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close-modal="taskModal" aria-label="Close">✕</button>
+      </div>
+      <p class="muted" id="taskModalHint" hidden></p>
+
+      <form id="taskEditorForm" class="stack">
+        <label class="field">
+          <span>Title</span>
+          <input type="text" id="taskTitleInput" maxlength="160" required placeholder="e.g., Replace furnace MERV-11 filter" />
+        </label>
+
+        <label class="field">
+          <span>Description &amp; Steps</span>
+          <textarea id="taskDescInput" rows="2" maxlength="600" placeholder="Details, supplies needed, or quick steps..."></textarea>
+        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Category</span>
+            <select id="taskCategoryInput">
+              <option value="DAILY_CHORE">Daily Chore</option>
+              <option value="WEEKLY_CHORE">Weekly Chore</option>
+              <option value="SYSTEM_MAINTENANCE">System Maintenance</option>
+              <option value="SEASONAL_AURORA">Seasonal (Aurora)</option>
+            </select>
+          </label>
+          <label class="field" id="taskSeasonField" hidden>
+            <span>Colorado Season</span>
+            <select id="taskSeasonInput">
+              <option value="SPRING">Spring</option>
+              <option value="SUMMER">Summer</option>
+              <option value="FALL">Fall</option>
+              <option value="WINTER">Winter</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Assignee</span>
+            <select id="taskAssigneeInput">
+              <option value="PARTNER_1">Partner 1</option>
+              <option value="PARTNER_2">Partner 2</option>
+              <option value="CHILD">Child</option>
+              <option value="UNASSIGNED">Open / Either</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Linked Home System (optional)</span>
+            <select id="taskSystemInput">
+              <option value="">None</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>House Floor / Zone</span>
+            <select id="taskFloorInput">
+              <option value="TOP_FLOOR">Top Floor (Protected after 7 PM)</option>
+              <option value="MAIN_FLOOR">Main Floor</option>
+              <option value="SUB_MAIN">Sub-Main Floor</option>
+              <option value="BASEMENT">Basement</option>
+              <option value="EXTERIOR_GARAGE">Exterior &amp; Garage</option>
+              <option value="WHOLE_HOME">Whole Home</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid-3">
+          <label class="field">
+            <span>Repeat Every (Days)</span>
+            <input type="number" id="taskCadenceInput" min="1" max="730" required value="7" />
+          </label>
+          <label class="field">
+            <span>Next Due Date</span>
+            <input type="date" id="taskDueDateInput" required />
+          </label>
+          <label class="field">
+            <span>Effort Weight (1–3 pts)</span>
+            <select id="taskEffortInput">
+              <option value="1">1 pt (Quick)</option>
+              <option value="2">2 pts (Medium)</option>
+              <option value="3">3 pts (Deep / Heavy)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid-2">
+          <label class="toggle-row compact">
+            <input type="checkbox" id="taskQuietInput" />
+            <span>
+              <strong>Quiet After Bedtime</strong>
+              <small>Safe to do after 8 PM toddler bedtime</small>
+            </span>
+          </label>
+          <label class="toggle-row compact">
+            <input type="checkbox" id="taskAlternatesInput" />
+            <span>
+              <strong>Alternates Partners</strong>
+              <small>Flips Partner 1 ↔ Partner 2 each completion</small>
+            </span>
+          </label>
+        </div>
+
+        <label class="toggle-row compact" id="taskTemporaryRow">
+          <input type="checkbox" id="taskTemporaryInput" />
+          <span>
+            <strong>One-Off Temporary Task</strong>
+            <small>Archives after completion instead of repeating</small>
+          </span>
+        </label>
+
+        <label class="field">
+          <span>Mission Viejo / Homeowner Tip (optional)</span>
+          <textarea id="taskTipInput" rows="2" maxlength="600" placeholder="Local Aurora ordinance, safety note, or supply reminder..."></textarea>
+        </label>
+
+        <p class="error-text" id="taskModalError" hidden></p>
+        <div class="row-between wrap">
+          <button type="button" class="btn btn-ghost" data-close-modal="taskModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="taskModalSubmitBtn">Save Task</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: HOME SYSTEM EDITOR ==================== -->
+  <div class="modal-backdrop" id="systemModal" hidden role="dialog" aria-modal="true" aria-labelledby="systemModalTitle">
+    <div class="modal-card">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow">Home Systems Ledger</span>
+          <h2 id="systemModalTitle">Add Home System</h2>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close-modal="systemModal" aria-label="Close">✕</button>
+      </div>
+
+      <form id="systemEditorForm" class="stack">
+        <div class="grid-2">
+          <label class="field">
+            <span>System Name</span>
+            <input type="text" id="systemNameInput" maxlength="120" required placeholder="e.g., Garage Door & Opener" />
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <input type="text" id="systemCategoryInput" maxlength="80" required placeholder="e.g., Garage & Safety, HVAC" />
+          </label>
+        </div>
+
+        <div class="grid-3">
+          <label class="field">
+            <span>Condition</span>
+            <select id="systemConditionInput">
+              <option value="NEW">New</option>
+              <option value="REFRESHED">Refreshed</option>
+              <option value="AGING_WATCH">Aging — Watch Closely</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Install Era</span>
+            <input type="text" id="systemEraInput" maxlength="80" placeholder="e.g., 1980s Original, 2024 New" />
+          </label>
+          <label class="field">
+            <span>House Floor / Zone</span>
+            <select id="systemFloorInput">
+              <option value="TOP_FLOOR">Top Floor</option>
+              <option value="MAIN_FLOOR">Main Floor</option>
+              <option value="SUB_MAIN">Sub-Main Floor</option>
+              <option value="BASEMENT">Basement</option>
+              <option value="EXTERIOR_GARAGE">Exterior &amp; Garage</option>
+              <option value="WHOLE_HOME">Whole Home</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Icon</span>
+            <select id="systemIconInput">
+              <option value="hvac">HVAC / Furnace</option>
+              <option value="water">Water Heater</option>
+              <option value="kitchen">Kitchen Appliances</option>
+              <option value="roof">Roof &amp; Exterior</option>
+              <option value="plumbing">Plumbing</option>
+              <option value="sprinkler">Sprinkler / Lawn</option>
+              <option value="basement">Basement / Envelope</option>
+              <option value="garage">Garage Door</option>
+              <option value="litterbox">Automatic Litterbox / Pet Care</option>
+              <option value="wood_stove">Wood Burning Stove</option>
+              <option value="server_room">Server Rack &amp; 3D Printer</option>
+              <option value="appliance">General Appliance</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Model or Spec</span>
+          <input type="text" id="systemModelInput" maxlength="200" placeholder="Model number, tonnage, or equipment specs" />
+        </label>
+
+        <label class="field">
+          <span>Filter / Supply Note</span>
+          <textarea id="systemSupplyInput" rows="2" maxlength="400" placeholder="Filter size, silicone lube, valve location..."></textarea>
+        </label>
+
+        <label class="field">
+          <span>Safety &amp; Watch Note</span>
+          <textarea id="systemSafetyInput" rows="2" maxlength="800" placeholder="1980s house quirks, toddler safety checks, or leak watchouts..."></textarea>
+        </label>
+
+        <p class="error-text" id="systemModalError" hidden></p>
+        <div class="row-between wrap">
+          <button type="button" class="btn btn-ghost" data-close-modal="systemModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="systemModalSubmitBtn">Save Home System</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: HELPER CHORE EDITOR ==================== -->
+  <div class="modal-backdrop" id="helperModal" hidden role="dialog" aria-modal="true" aria-labelledby="helperModalTitle">
+    <div class="modal-card modal-sm">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow">Young Child Helper Mode</span>
+          <h2 id="helperModalTitle">Add Helper Chore</h2>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close-modal="helperModal" aria-label="Close">✕</button>
+      </div>
+
+      <form id="helperEditorForm" class="stack">
+        <label class="field">
+          <span>Chore Title</span>
+          <input type="text" id="helperTitleInput" maxlength="120" required placeholder="e.g., Put blocks into the toy basket" />
+        </label>
+
+        <label class="field">
+          <span>Cheer / Encouragement Message</span>
+          <input type="text" id="helperCheerInput" maxlength="120" required placeholder="e.g., Superstar toy tidier!" />
+        </label>
+
+        <label class="field">
+          <span>Icon</span>
+          <select id="helperIconInput">
+            <option value="toys">Toys</option>
+            <option value="books">Books</option>
+            <option value="clothes">Clothes / Hamper</option>
+            <option value="shoes">Shoes</option>
+            <option value="napkin">Table / Napkins</option>
+            <option value="garden">Water Plants</option>
+            <option value="pet">Pet Helper</option>
+            <option value="star">Gold Star</option>
+          </select>
+        </label>
+
+        <p class="error-text" id="helperModalError" hidden></p>
+        <div class="row-between wrap">
+          <button type="button" class="btn btn-ghost" data-close-modal="helperModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="helperModalSubmitBtn">Save Helper Chore</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/admin.js" defer></script>
+</body>
+</html>

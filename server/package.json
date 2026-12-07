@@ -1,0 +1,14 @@
+{
+  "name": "hearthstead-sync-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Unraid-compatible dual-port self-hosted sync server and LAN-only Admin WebUI for Hearthstead.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}

@@ -1,0 +1,446 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { HearthsteadStore } from '../src/db.js';
+import { createSyncServer } from '../src/syncServer.js';
+import { createAdminServer } from '../src/adminServer.js';
+import { IpRateLimiter } from '../src/rateLimit.js';
+import { evaluateNodeSecurityReleases, runCveSecurityScan } from '../src/cveMonitor.js';
+
+async function startServer(server) {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  return `http://127.0.0.1:${addr.port}`;
+}
+
+async function stopServer(server) {
+  await new Promise((resolve) => server.close(resolve));
+}
+
+test('dual-port isolation, admin setup, key rotation, lockout, maintenance 503, and two-device delta sync', async () => {
+  const store = new HearthsteadStore(':memory:');
+  const syncLimiter = new IpRateLimiter({ maxRequests: 100, maxAuthFailures: 3, lockoutMs: 60_000 });
+  const syncServer = createSyncServer({ store, trustProxy: false, rateLimiter: syncLimiter });
+
+  const mockCveScan = async () => ({
+    checkedAtMs: Date.now(),
+    nodeVersion: 'v22.0.0',
+    componentsCount: 3,
+    npmDependenciesCount: 0,
+    recommendedAction: 'SHUTDOWN_AND_UPDATE',
+    summary: 'Mock high severity release',
+    findings: [{ id: 'NODEJS-SECURITY-v22.14.0', component: 'Node.js Runtime', installedVersion: 'v22.0.0', fixedVersion: 'v22.14.0', severity: 'HIGH', summary: 'Update' }],
+    errors: []
+  });
+
+  const adminServer = createAdminServer({
+    store,
+    adminPasswordEnv: '',
+    runCveScanFn: mockCveScan
+  });
+
+  const syncUrl = await startServer(syncServer);
+  const adminUrl = await startServer(adminServer);
+
+  try {
+    // 1. Dual-port isolation: admin routes MUST return 404 on sync port
+    const adminOnSync = await fetch(`${syncUrl}/admin/api/dashboard`);
+    assert.equal(adminOnSync.status, 404);
+
+    const rootOnSync = await fetch(`${syncUrl}/`);
+    assert.equal(rootOnSync.status, 404);
+
+    // 2. Health endpoint works without auth on sync port
+    const health = await fetch(`${syncUrl}/api/v1/health`).then((r) => r.json());
+    assert.equal(health.status, 'ok');
+
+    // 3. First-run admin password setup + login on Admin port
+    const statusBefore = await fetch(`${adminUrl}/admin/api/status`).then((r) => r.json());
+    assert.equal(statusBefore.configured, false);
+
+    const setupRes = await fetch(`${adminUrl}/admin/api/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'CraftsmanStrongPass2026!' })
+    });
+    assert.equal(setupRes.status, 201);
+    const { token: adminToken } = await setupRes.json();
+    assert.ok(adminToken.length >= 32);
+
+    // Second setup attempt must be rejected with 409
+    const duplicateSetup = await fetch(`${adminUrl}/admin/api/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'AnotherPassword123!' })
+    });
+    assert.equal(duplicateSetup.status, 409);
+
+    // Wrong password rejected with 401
+    const badLogin = await fetch(`${adminUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong-password' })
+    });
+    assert.equal(badLogin.status, 401);
+
+    // 4. Create Partner 1, Partner 2, and Child users with one-time secret keys
+    const p1Created = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ username: 'Joshua', role: 'PARTNER_1' })
+    }).then((r) => r.json());
+
+    const p2Created = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ username: 'Cady', role: 'PARTNER_2' })
+    }).then((r) => r.json());
+
+    const childCreated = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ username: 'Kiddo', role: 'CHILD' })
+    }).then((r) => r.json());
+
+    assert.ok(p1Created.secretKey.startsWith('hs_'));
+    assert.equal(childCreated.user.role, 'CHILD');
+
+    // 5. Partner 1 verifies identity on sync port
+    const whoamiRes = await fetch(`${syncUrl}/api/v1/auth/whoami`, {
+      headers: { Authorization: `Bearer ${p1Created.secretKey}` }
+    });
+    assert.equal(whoamiRes.status, 200);
+    const whoami = await whoamiRes.json();
+    assert.equal(whoami.authenticatedUser.username, 'Joshua');
+    assert.equal(whoami.authenticatedUser.role, 'PARTNER_1');
+    assert.equal(whoami.household.partner2Name, 'Cady');
+
+    // 6. Two-device delta sync: Partner 1 completes alternating chore -> Partner 2 pulls update
+    const now = Date.now();
+    const p1Sync = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${p1Created.secretKey}`
+      },
+      body: JSON.stringify({
+        lastSyncedRevision: 0,
+        push: {
+          tasks: [
+            {
+              syncId: 'task-floors-1',
+              title: 'Vacuum & Mop Main + Lower Floors',
+              description: 'Alternating weekly',
+              category: 'WEEKLY_CHORE',
+              season: null,
+              systemSyncId: null,
+              assignee: 'PARTNER_2',
+              effortPoints: 3,
+              cadenceDays: 7,
+              nextDueEpochDay: 20500,
+              lastCompletedEpochDay: 20493,
+              auroraTip: '',
+              isSeasonalDoneThisCycle: false,
+              isQuietAfterBedtime: false,
+              alternatesPartners: true,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          completionEvents: [
+            {
+              syncId: 'evt-1',
+              taskSyncId: 'task-floors-1',
+              taskTitle: 'Vacuum & Mop Main + Lower Floors',
+              completedBy: 'PARTNER_1',
+              effortPoints: 3,
+              completedEpochDay: 20493,
+              previousDueEpochDay: 20493,
+              previousLastCompletedEpochDay: null,
+              previousSeasonalDone: false,
+              previousAssignee: 'PARTNER_1',
+              linkedServiceLogSyncId: null,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ]
+        }
+      })
+    }).then((r) => r.json());
+
+    assert.ok(p1Sync.serverRevision > 1);
+
+    const p2Sync = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${p2Created.secretKey}`
+      },
+      body: JSON.stringify({ lastSyncedRevision: 0, push: {} })
+    }).then((r) => r.json());
+
+    assert.equal(p2Sync.pull.tasks.length, 1);
+    assert.equal(p2Sync.pull.tasks[0].assignee, 'PARTNER_2');
+    assert.equal(p2Sync.pull.completionEvents.length, 1);
+    assert.equal(p2Sync.pull.completionEvents[0].completedBy, 'PARTNER_1');
+
+    // 7. Key rotation immediately invalidates old key
+    const rotated = await fetch(`${adminUrl}/admin/api/users/${p2Created.user.id}/rotate-key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({})
+    }).then((r) => r.json());
+
+    const oldKeyCheck = await fetch(`${syncUrl}/api/v1/auth/whoami`, {
+      headers: { Authorization: `Bearer ${p2Created.secretKey}` }
+    });
+    assert.equal(oldKeyCheck.status, 401);
+
+    const newKeyCheck = await fetch(`${syncUrl}/api/v1/auth/whoami`, {
+      headers: { Authorization: `Bearer ${rotated.secretKey}` }
+    });
+    assert.equal(newKeyCheck.status, 200);
+
+    // 8. Maintenance Mode returns 503 on sync port while Admin WebUI remains reachable
+    await fetch(`${adminUrl}/admin/api/maintenance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ enabled: true })
+    });
+
+    const syncDuringMaint = await fetch(`${syncUrl}/api/v1/sync/version`, {
+      headers: { Authorization: `Bearer ${p1Created.secretKey}` }
+    });
+    assert.equal(syncDuringMaint.status, 503);
+
+    const dashDuringMaint = await fetch(`${adminUrl}/admin/api/dashboard`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    }).then((r) => r.json());
+    assert.equal(dashDuringMaint.maintenanceMode, true);
+
+    // 9. CVE scan persists alert in Admin dashboard
+    const scanRes = await fetch(`${adminUrl}/admin/api/cve/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({})
+    }).then((r) => r.json());
+    assert.equal(scanRes.report.recommendedAction, 'SHUTDOWN_AND_UPDATE');
+
+    // 10. Brute-force lockout on sync port after 3 invalid keys
+    await fetch(`${syncUrl}/api/v1/auth/whoami`, { headers: { Authorization: 'Bearer hs_invalid_1_xxxxxxxx' } });
+    await fetch(`${syncUrl}/api/v1/auth/whoami`, { headers: { Authorization: 'Bearer hs_invalid_2_xxxxxxxx' } });
+    const thirdBad = await fetch(`${syncUrl}/api/v1/auth/whoami`, {
+      headers: { Authorization: 'Bearer hs_invalid_3_xxxxxxxx' }
+    });
+    assert.equal(thirdBad.status, 429);
+  } finally {
+    await stopServer(syncServer);
+    await stopServer(adminServer);
+    store.close();
+  }
+});
+
+test('CVE monitor detects newer Node.js security release and recommends shutdown & update', async () => {
+  const index = [
+    { version: 'v22.14.0', date: '2026-02-10', security: true },
+    { version: 'v22.13.1', date: '2026-01-21', security: true },
+    { version: 'v22.12.0', date: '2025-12-01', security: false }
+  ];
+
+  const evalBehind = evaluateNodeSecurityReleases('v22.12.0', index);
+  assert.equal(evalBehind.behindSecurityRelease, true);
+  assert.equal(evalBehind.latestSecurityVersion, 'v22.14.0');
+  assert.equal(evalBehind.missedSecurityReleaseCount, 2);
+
+  const evalCurrent = evaluateNodeSecurityReleases('v22.14.0', index);
+  assert.equal(evalCurrent.behindSecurityRelease, false);
+
+  const report = await runCveSecurityScan({
+    nodeVersion: 'v22.12.0',
+    fetchFn: async () => index
+  });
+  assert.equal(report.recommendedAction, 'SHUTDOWN_AND_UPDATE');
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].fixedVersion, 'v22.14.0');
+});
+
+test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync', async () => {
+  const store = new HearthsteadStore(':memory:');
+  const syncServer = createSyncServer({ store, trustProxy: false });
+  const adminServer = createAdminServer({
+    store,
+    adminPasswordEnv: 'CatalogAdminPass2026!',
+    runCveScanFn: async () => ({
+      checkedAtMs: Date.now(),
+      nodeVersion: process.version,
+      componentsCount: 2,
+      npmDependenciesCount: 0,
+      recommendedAction: 'NONE',
+      summary: 'OK',
+      findings: [],
+      errors: []
+    })
+  });
+
+  const syncUrl = await startServer(syncServer);
+  const adminUrl = await startServer(adminServer);
+
+  try {
+    // 1. Catalog endpoints MUST NOT exist on public sync port
+    const catalogOnSync = await fetch(`${syncUrl}/admin/api/catalog`);
+    assert.equal(catalogOnSync.status, 404);
+
+    // 2. Admin login + create Partner 1 & Partner 2
+    const loginRes = await fetch(`${adminUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'CatalogAdminPass2026!' })
+    }).then((r) => r.json());
+    const adminToken = loginRes.token;
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`
+    };
+
+    const p1 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Joshua', role: 'PARTNER_1' })
+    }).then((r) => r.json());
+
+    const p2 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Cady', role: 'PARTNER_2' })
+    }).then((r) => r.json());
+
+    // 3. Phone 1 pushes a one-off Temporary Task
+    const now = Date.now();
+    await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p1.secretKey}` },
+      body: JSON.stringify({
+        lastSyncedRevision: 0,
+        push: {
+          tasks: [
+            {
+              syncId: 'temp-phone-task-1',
+              title: 'Check squeaky garage door hinge',
+              description: 'Spray silicone lube on rollers',
+              category: 'SYSTEM_MAINTENANCE',
+              season: null,
+              systemSyncId: null,
+              assignee: 'PARTNER_1',
+              effortPoints: 2,
+              cadenceDays: 7,
+              nextDueEpochDay: 20500,
+              lastCompletedEpochDay: null,
+              auroraTip: '',
+              isSeasonalDoneThisCycle: false,
+              isQuietAfterBedtime: false,
+              alternatesPartners: false,
+              isTemporary: true,
+              houseFloor: 'EXTERIOR_GARAGE',
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ]
+        }
+      })
+    });
+
+    // 4. Admin fetches /admin/api/catalog and sees temp task flagged isTemporary = true
+    const catalog1 = await fetch(`${adminUrl}/admin/api/catalog`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    }).then((r) => r.json());
+    assert.equal(catalog1.tasks.length, 1);
+    assert.equal(catalog1.tasks[0].isTemporary, true);
+    assert.equal(catalog1.tasks[0].houseFloor, 'EXTERIOR_GARAGE');
+
+    // 5. Admin creates Home System (Garage Door & Opener), edits it, and promotes temp task linked to it
+    const createdSys = await fetch(`${adminUrl}/admin/api/systems`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Garage Door & Opener',
+        category: 'Garage & Safety',
+        condition: 'REFRESHED',
+        installEra: '1980s Garage Door',
+        modelOrSpec: 'Sectional door + photo-eye sensors',
+        filterOrSupplyNote: 'Silicone roller spray',
+        safetyOrWatchNote: 'Test 2x4 auto-reverse',
+        iconKey: 'garage',
+        houseFloor: 'EXTERIOR_GARAGE'
+      })
+    }).then((r) => r.json());
+    assert.equal(createdSys.system.iconKey, 'garage');
+    assert.equal(createdSys.system.houseFloor, 'EXTERIOR_GARAGE');
+
+    const promotedRes = await fetch(`${adminUrl}/admin/api/tasks/temp-phone-task-1/promote`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        title: 'Test garage door safety sensors & lube rollers',
+        cadenceDays: 180,
+        systemSyncId: createdSys.system.syncId,
+        alternatesPartners: true,
+        houseFloor: 'SUB_MAIN'
+      })
+    }).then((r) => r.json());
+    assert.equal(promotedRes.task.isTemporary, false);
+    assert.equal(promotedRes.task.cadenceDays, 180);
+    assert.equal(promotedRes.task.systemSyncId, createdSys.system.syncId);
+    assert.equal(promotedRes.task.houseFloor, 'SUB_MAIN');
+
+    // 6. Admin creates, updates, and soft-deletes a Young Child Helper chore
+    const createdHelper = await fetch(`${adminUrl}/admin/api/toddler-chores`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        title: 'Put shoes on mat',
+        encouragement: 'Tidy boots!',
+        iconKey: 'shoes'
+      })
+    }).then((r) => r.json());
+
+    const updatedHelper = await fetch(`${adminUrl}/admin/api/toddler-chores/${createdHelper.chore.syncId}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ title: 'Put shoes neatly on mat' })
+    }).then((r) => r.json());
+    assert.equal(updatedHelper.chore.title, 'Put shoes neatly on mat');
+
+    const delHelperRes = await fetch(`${adminUrl}/admin/api/toddler-chores/${createdHelper.chore.syncId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(delHelperRes.status, 200);
+
+    // 7. Phone 2 syncs and receives promoted permanent task, new Garage system, and deleted helper tombstone
+    const p2Pull = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p2.secretKey}` },
+      body: JSON.stringify({ lastSyncedRevision: 0, push: {} })
+    }).then((r) => r.json());
+
+    const pulledTask = p2Pull.pull.tasks.find((t) => t.syncId === 'temp-phone-task-1');
+    assert.ok(pulledTask);
+    assert.equal(pulledTask.isTemporary, false);
+    assert.equal(pulledTask.cadenceDays, 180);
+    assert.equal(pulledTask.systemSyncId, createdSys.system.syncId);
+    assert.equal(pulledTask.houseFloor, 'SUB_MAIN');
+
+    const pulledSys = p2Pull.pull.systems.find((s) => s.syncId === createdSys.system.syncId);
+    assert.ok(pulledSys);
+    assert.equal(pulledSys.name, 'Garage Door & Opener');
+    assert.equal(pulledSys.houseFloor, 'EXTERIOR_GARAGE');
+
+    const pulledHelper = p2Pull.pull.toddlerChores.find((c) => c.syncId === createdHelper.chore.syncId);
+    assert.ok(pulledHelper);
+    assert.ok(pulledHelper.deletedAtMs > 0);
+  } finally {
+    await stopServer(syncServer);
+    await stopServer(adminServer);
+    store.close();
+  }
+});
+

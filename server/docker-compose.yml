@@ -1,0 +1,40 @@
+services:
+  hearthstead:
+    build: .
+    container_name: hearthstead-sync
+    restart: unless-stopped
+    environment:
+      # Unraid defaults (nobody:users = 99:100)
+      PUID: ${PUID:-99}
+      PGID: ${PGID:-100}
+      TZ: ${TZ:-America/Denver}
+      DATA_DIR: /data
+      SYNC_PORT: 3480
+      ADMIN_PORT: 3481
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      CVE_SCAN_INTERVAL_HOURS: ${CVE_SCAN_INTERVAL_HOURS:-12}
+      # Optional: leave blank to set admin password on first run via LAN Admin WebUI
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Initial templated partner names (rename anytime in LAN Admin WebUI)
+      PARTNER_1_NAME: ${PARTNER_1_NAME:-Partner 1}
+      PARTNER_2_NAME: ${PARTNER_2_NAME:-Partner 2}
+      # Optional pre-assigned secret keys (if empty, secure keys are generated automatically)
+      PARTNER_1_API_KEY: ${PARTNER_1_API_KEY:-}
+      PARTNER_2_API_KEY: ${PARTNER_2_API_KEY:-}
+    ports:
+      # Public Sync API — point your HTTPS reverse proxy (NPM/SWAG/Cloudflare Tunnel) ONLY here:
+      - "3480:3480"
+      # Private LAN-Only Admin WebUI — keep internal to your home LAN (never expose externally):
+      - "3481:3481"
+    volumes:
+      # On Unraid, change ./data to /mnt/user/appdata/hearthstead
+      - ${APP_DATA_PATH:-./data}:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE

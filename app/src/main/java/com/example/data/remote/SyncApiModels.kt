@@ -27,6 +27,7 @@ data class WhoAmIResponse(
     val authenticatedUser: RemoteAuthenticatedUser,
     val household: RemoteHouseholdDirectory,
     val serverRevision: Long,
+    val catalogEpoch: Long = 1L,
     val maintenanceMode: Boolean,
     val serverTimeMs: Long
 )
@@ -34,6 +35,7 @@ data class WhoAmIResponse(
 @JsonClass(generateAdapter = true)
 data class SyncVersionResponse(
     val serverRevision: Long,
+    val catalogEpoch: Long = 1L,
     val maintenanceMode: Boolean,
     val serverTimeMs: Long
 )
@@ -180,6 +182,7 @@ data class SyncPullPayload(
 @JsonClass(generateAdapter = true)
 data class SyncResponse(
     val serverRevision: Long,
+    val catalogEpoch: Long = 1L,
     val serverTimeMs: Long,
     val authenticatedUser: RemoteAuthenticatedUser,
     val household: RemoteHouseholdDirectory,

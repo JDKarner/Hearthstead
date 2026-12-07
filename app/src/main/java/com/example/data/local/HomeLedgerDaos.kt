@@ -60,6 +60,9 @@ interface HouseholdTaskDao {
 
     @Query("UPDATE household_tasks SET needsSync = 1")
     suspend fun markAllDirty()
+
+    @Query("DELETE FROM household_tasks")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -105,6 +108,9 @@ interface HomeSystemDao {
 
     @Query("UPDATE home_systems SET needsSync = 1")
     suspend fun markAllDirty()
+
+    @Query("DELETE FROM home_systems")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -147,6 +153,9 @@ interface ServiceLogDao {
 
     @Query("UPDATE service_logs SET needsSync = 1")
     suspend fun markAllDirty()
+
+    @Query("DELETE FROM service_logs")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -192,6 +201,9 @@ interface ToddlerChoreDao {
 
     @Query("UPDATE toddler_chores SET needsSync = 1")
     suspend fun markAllDirty()
+
+    @Query("DELETE FROM toddler_chores")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -225,6 +237,9 @@ interface TaskCompletionDao {
 
     @Query("UPDATE task_completion_events SET needsSync = 1")
     suspend fun markAllDirty()
+
+    @Query("DELETE FROM task_completion_events")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -267,4 +282,7 @@ interface SupplyItemDao {
 
     @Query("UPDATE supply_items SET needsSync = 1")
     suspend fun markAllDirty()
+
+    @Query("DELETE FROM supply_items")
+    suspend fun clearAll()
 }

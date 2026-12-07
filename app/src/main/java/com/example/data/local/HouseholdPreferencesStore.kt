@@ -37,6 +37,7 @@ class HouseholdPreferencesStore(private val context: Context) {
         val AUTHENTICATED_ROLE = stringPreferencesKey("authenticated_role")
         val AUTHENTICATED_USERNAME = stringPreferencesKey("authenticated_username")
         val LAST_SYNCED_REVISION = longPreferencesKey("last_synced_revision")
+        val LAST_SYNCED_CATALOG_EPOCH = longPreferencesKey("last_synced_catalog_epoch")
         val LAST_SYNCED_AT_MS = longPreferencesKey("last_synced_at_ms")
         val SETTINGS_UPDATED_AT_MS = longPreferencesKey("settings_updated_at_ms")
 
@@ -79,6 +80,7 @@ class HouseholdPreferencesStore(private val context: Context) {
                 ?.let { runCatching { PartnerRole.valueOf(it) }.getOrNull() },
             authenticatedUsername = prefs[Keys.AUTHENTICATED_USERNAME] ?: "",
             lastSyncedRevision = prefs[Keys.LAST_SYNCED_REVISION] ?: 0L,
+            lastSyncedCatalogEpoch = prefs[Keys.LAST_SYNCED_CATALOG_EPOCH] ?: 0L,
             lastSyncedAtMs = prefs[Keys.LAST_SYNCED_AT_MS] ?: 0L,
             settingsUpdatedAtMs = prefs[Keys.SETTINGS_UPDATED_AT_MS] ?: 0L,
             remindersEnabled = prefs[Keys.REMINDERS_ENABLED] ?: false,
@@ -132,6 +134,7 @@ class HouseholdPreferencesStore(private val context: Context) {
             prefs[Keys.AUTHENTICATED_USERNAME] = authenticatedUsername.trim()
             prefs[Keys.ACTIVE_PARTNER] = authenticatedRole.name
             prefs[Keys.LAST_SYNCED_REVISION] = 0L
+            prefs[Keys.LAST_SYNCED_CATALOG_EPOCH] = 0L
         }
     }
 
@@ -146,7 +149,8 @@ class HouseholdPreferencesStore(private val context: Context) {
         weeklyRewardTitle: String,
         youngChildHelperEnabled: Boolean,
         remoteSettingsUpdatedAtMs: Long,
-        serverRevision: Long
+        serverRevision: Long,
+        catalogEpoch: Long = 1L
     ) {
         context.householdDataStore.edit { prefs ->
             prefs[Keys.AUTHENTICATED_USERNAME] = authenticatedUsername.trim()
@@ -166,6 +170,7 @@ class HouseholdPreferencesStore(private val context: Context) {
             }
 
             prefs[Keys.LAST_SYNCED_REVISION] = serverRevision
+            prefs[Keys.LAST_SYNCED_CATALOG_EPOCH] = catalogEpoch
             prefs[Keys.LAST_SYNCED_AT_MS] = System.currentTimeMillis()
         }
     }
@@ -177,7 +182,21 @@ class HouseholdPreferencesStore(private val context: Context) {
             prefs.remove(Keys.AUTHENTICATED_ROLE)
             prefs.remove(Keys.AUTHENTICATED_USERNAME)
             prefs[Keys.LAST_SYNCED_REVISION] = 0L
+            prefs[Keys.LAST_SYNCED_CATALOG_EPOCH] = 0L
             prefs[Keys.LAST_SYNCED_AT_MS] = 0L
+        }
+    }
+
+    suspend fun markAllLocalPacksApplied() {
+        context.householdDataStore.edit { prefs ->
+            prefs[Keys.MISSION_VIEJO_PACK_APPLIED] = true
+            prefs[Keys.QUIET_PARTNER2_PACK_APPLIED] = true
+            prefs[Keys.JOSHUA_CADY_PACK_APPLIED] = true
+            prefs[Keys.CHORE_DIVISION_PACK_APPLIED] = true
+            prefs[Keys.EXPANDED_CATALOG_PACK_APPLIED] = true
+            prefs[Keys.HOUSE_LAYOUT_PACK_APPLIED] = true
+            prefs[Keys.ADHD_HOUSEHOLD_PACK_APPLIED] = true
+            prefs[Keys.SUPPLIES_PACK_APPLIED] = true
         }
     }
 

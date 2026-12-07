@@ -102,6 +102,12 @@
     cveFindingsList: document.getElementById('cveFindingsList'),
     scanCveBtn: document.getElementById('scanCveBtn'),
     toggleMaintenanceBtn: document.getElementById('toggleMaintenanceBtn'),
+    deduplicateCatalogBtn: document.getElementById('deduplicateCatalogBtn'),
+    openResetCatalogModalBtn: document.getElementById('openResetCatalogModalBtn'),
+    catalogMaintenanceSummary: document.getElementById('catalogMaintenanceSummary'),
+    resetCatalogModal: document.getElementById('resetCatalogModal'),
+    resetCatalogModalError: document.getElementById('resetCatalogModalError'),
+    confirmResetCatalogBtn: document.getElementById('confirmResetCatalogBtn'),
     serverStatsLabel: document.getElementById('serverStatsLabel'),
     auditTableBody: document.getElementById('auditTableBody'),
 
@@ -966,6 +972,13 @@
       : 'Young Child Helper Mode is currently OFF (toggle it in Users & Settings). You can still edit chores below.';
 
     els.helperCountLabel.textContent = `${chores.length} helper chores configured`;
+    if (els.catalogMaintenanceSummary) {
+      const taskCount = (catalogState.tasks || []).length;
+      const sysCount = (catalogState.systems || []).length;
+      const supCount = (catalogState.supplyItems || []).length;
+      const epoch = catalogState.catalogEpoch || 1;
+      els.catalogMaintenanceSummary.textContent = `Active master catalog: ${taskCount} tasks · ${sysCount} home systems · ${supCount} supplies · ${chores.length} helper chores (Catalog Epoch #${epoch})`;
+    }
     clearChildren(els.helperCatalogList);
 
     if (chores.length === 0) {
@@ -1513,6 +1526,62 @@
       els.settingsSavedNote.textContent = err.message;
     }
   });
+
+  // Catalog Maintenance: Deduplicate Existing Data
+  if (els.deduplicateCatalogBtn) {
+    els.deduplicateCatalogBtn.addEventListener('click', async () => {
+      els.deduplicateCatalogBtn.disabled = true;
+      els.deduplicateCatalogBtn.textContent = 'Deduplicating...';
+      try {
+        const res = await apiFetch('/admin/api/catalog/deduplicate', { method: 'POST', body: JSON.stringify({}) });
+        const r = res.removed || {};
+        if (r.total > 0) {
+          showNotice(
+            `Deduplicated catalog: removed ${r.tasks || 0} task(s), ${r.systems || 0} system(s), ${r.supplyItems || 0} supply(s), ${r.toddlerChores || 0} helper chore(s), and ${r.serviceLogs || 0} duplicate log(s). Phones will clean up automatically on next sync.`
+          );
+        } else {
+          showNotice('No duplicate tasks, systems, supplies, or helper chores were found.');
+        }
+        await loadAll();
+      } catch (err) {
+        showNotice(err.message, true);
+      } finally {
+        els.deduplicateCatalogBtn.disabled = false;
+        els.deduplicateCatalogBtn.textContent = 'Deduplicate Existing Data';
+      }
+    });
+  }
+
+  // Catalog Maintenance: Full Catalog Reset Modal & Confirm
+  if (els.openResetCatalogModalBtn) {
+    els.openResetCatalogModalBtn.addEventListener('click', () => {
+      els.resetCatalogModalError.hidden = true;
+      openModal(els.resetCatalogModal);
+    });
+  }
+
+  if (els.confirmResetCatalogBtn) {
+    els.confirmResetCatalogBtn.addEventListener('click', async () => {
+      els.resetCatalogModalError.hidden = true;
+      els.confirmResetCatalogBtn.disabled = true;
+      els.confirmResetCatalogBtn.textContent = 'Resetting...';
+      try {
+        const res = await apiFetch('/admin/api/catalog/reset', { method: 'POST', body: JSON.stringify({}) });
+        closeModal(els.resetCatalogModal);
+        const s = res.seeded || {};
+        showNotice(
+          `Catalog reset to clean master list (Epoch #${res.catalogEpoch}: ${s.tasks || 0} tasks, ${s.systems || 0} systems, ${s.supplyItems || 0} supplies). Linked phones will sync the clean list automatically.`
+        );
+        await loadAll();
+      } catch (err) {
+        els.resetCatalogModalError.textContent = err.message;
+        els.resetCatalogModalError.hidden = false;
+      } finally {
+        els.confirmResetCatalogBtn.disabled = false;
+        els.confirmResetCatalogBtn.textContent = 'Yes, Reset Catalog';
+      }
+    });
+  }
 
   init();
 })();

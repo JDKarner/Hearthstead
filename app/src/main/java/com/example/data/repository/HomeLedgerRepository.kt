@@ -20,6 +20,8 @@ import com.example.data.model.ToddlerChoreEntity
 import com.example.util.DateUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class CompletionOutcome(
     val eventId: Long,
@@ -38,6 +40,7 @@ class HomeLedgerRepository(
     private val toddlerDao = database.toddlerChoreDao()
     private val completionDao = database.taskCompletionDao()
     private val supplyDao = database.supplyItemDao()
+    private val seedMutex = Mutex()
     val syncEngine = SyncEngine(database, preferencesStore)
 
     val preferencesFlow: Flow<HouseholdPreferences> = preferencesStore.preferencesFlow
@@ -65,7 +68,10 @@ class HomeLedgerRepository(
     fun observeSuppliesForSystem(systemId: Long): Flow<List<SupplyItemEntity>> =
         supplyDao.observeSuppliesForSystem(systemId)
 
-    suspend fun ensureSeeded() {
+    suspend fun ensureSeeded() = seedMutex.withLock {
+        if (preferencesStore.getPreferencesOnce().isServerConnected) {
+            return@withLock
+        }
         AuroraHomeSeeder.seedIfEmpty(database)
         if (!preferencesStore.isMissionViejoPackApplied()) {
             AuroraHomeSeeder.applyMissionViejoPackIfNeeded(database)

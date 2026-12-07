@@ -24,6 +24,12 @@ if (minted.length > 0) {
     `[Hearthstead] Bootstrapped ${minted.length} initial household user(s). Open LAN Admin WebUI on port ${ADMIN_PORT} to rename users and view/rotate secret keys.`
   );
 }
+const seedResult = store.seedMasterCatalogIfEmpty('server-bootstrap');
+if (seedResult.seeded) {
+  console.log(
+    `[Hearthstead] Seeded master household catalog (${seedResult.counts.systems} systems, ${seedResult.counts.tasks} tasks, ${seedResult.counts.supplyItems} supplies).`
+  );
+}
 
 const runCveScanFn = () => runCveSecurityScan({ serverRootDir: SERVER_ROOT });
 

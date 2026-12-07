@@ -105,6 +105,25 @@
           <div id="cveFindingsList" class="stack-sm"></div>
         </section>
 
+        <!-- Catalog Maintenance & Deduplication Card -->
+        <section class="card" id="catalogMaintenanceCard">
+          <div class="row-between wrap">
+            <div>
+              <span class="eyebrow">Master Catalog Maintenance</span>
+              <h2>Deduplicate or Reset Household Catalog</h2>
+              <p class="muted">
+                <strong>Deduplicate Existing Data</strong> removes duplicate chores, systems, supplies, helper chores, and logs while keeping your completion history and linked records intact.
+                <strong>Full Catalog Reset</strong> restores the clean default master catalog (preserving Family Users, Secret Keys, Admin Password, and Household Settings) and automatically refreshes all linked phones.
+              </p>
+            </div>
+            <div class="row wrap">
+              <button type="button" class="btn btn-secondary" id="deduplicateCatalogBtn">Deduplicate Existing Data</button>
+              <button type="button" class="btn btn-danger-outline" id="openResetCatalogModalBtn">Full Catalog Reset</button>
+            </div>
+          </div>
+          <p class="muted count-line" id="catalogMaintenanceSummary"></p>
+        </section>
+
         <!-- Recent Security & Sync Audit Feed -->
         <section class="card">
           <div class="row-between wrap">
@@ -672,6 +691,30 @@
           <button type="submit" class="btn btn-primary" id="supplyModalSubmitBtn">Save Supply</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CONFIRM FULL CATALOG RESET ==================== -->
+  <div class="modal-backdrop" id="resetCatalogModal" hidden role="dialog" aria-modal="true" aria-labelledby="resetCatalogModalTitle">
+    <div class="modal-card modal-sm">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow">Master Catalog Reset</span>
+          <h2 id="resetCatalogModalTitle">Reset Household Catalog?</h2>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close-modal="resetCatalogModal" aria-label="Close">✕</button>
+      </div>
+      <p class="muted">
+        This replaces all current chores, home systems, service logs, supplies, helper chores, and completion history with a single clean copy of the starter master catalog.
+      </p>
+      <p class="muted">
+        <strong>Preserved:</strong> Family Users, Secret Keys, Admin Password, and Household Settings will not be touched. All linked phones will automatically replace their local list on next sync.
+      </p>
+      <p class="error-text" id="resetCatalogModalError" hidden></p>
+      <div class="row-between wrap">
+        <button type="button" class="btn btn-ghost" data-close-modal="resetCatalogModal">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmResetCatalogBtn">Yes, Reset Catalog</button>
+      </div>
     </div>
   </div>
 

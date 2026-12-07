@@ -1244,6 +1244,23 @@ fun ServerSyncDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                if (!preferences.isServerConnected) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = "Linking loads your household's master task catalog from the server and replaces this phone's offline starter data so tasks never duplicate across devices.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp)
+                                .testTag("sync_master_replace_notice")
+                        )
+                    }
+                }
+
                 if (preferences.isServerConnected) {
                     Surface(
                         shape = MaterialTheme.shapes.medium,

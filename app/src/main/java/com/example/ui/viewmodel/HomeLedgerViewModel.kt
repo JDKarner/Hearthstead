@@ -365,6 +365,7 @@ class HomeLedgerViewModel(
             result.fold(
                 onSuccess = { msg ->
                     _serverConnectFeedback.value = msg
+                    onWidgetDataChanged()
                     onSuccess()
                 },
                 onFailure = { err ->

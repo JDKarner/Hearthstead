@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import androidx.room.withTransaction
 import com.example.data.local.HearthsteadDatabase
 import com.example.data.local.HouseholdPreferencesStore
 import com.example.data.model.ColoradoSeason
@@ -68,7 +69,8 @@ class SyncEngine(
 
     /**
      * Authenticates a per-user secret key against the self-hosted server's /api/v1/auth/whoami,
-     * saves connection details, marks local rows for initial upload, and performs a full sync.
+     * saves connection details, and pulls the server's authoritative master catalog without
+     * pushing local offline starter rows.
      */
     suspend fun verifyAndConnect(rawServerUrl: String, rawApiKey: String): Result<String> = withContext(Dispatchers.IO) {
         val urlResult = HearthsteadSyncClient.normalizeAndValidateServerUrl(rawServerUrl)
@@ -108,19 +110,12 @@ class SyncEngine(
                 authenticatedRole = role,
                 authenticatedUsername = body.authenticatedUser.username
             )
-            // Ensure local records are reconciled with server on first connection
-            systemDao.markAllDirty()
-            taskDao.markAllDirty()
-            logDao.markAllDirty()
-            toddlerDao.markAllDirty()
-            completionDao.markAllDirty()
-            supplyDao.markAllDirty()
 
-            val syncResult = syncNow()
+            val syncResult = syncNow(forceMasterReplace = true)
             if (syncResult.isSuccess) {
-                Result.success("Connected as ${body.authenticatedUser.username} (${role.label})")
+                Result.success("Connected as ${body.authenticatedUser.username} (${role.label}). Loaded master household catalog.")
             } else {
-                // Connection saved even if server is in maintenance mode
+                // Connection saved even if server is in maintenance mode; local data remains intact until first master pull succeeds.
                 Result.success("Connected as ${body.authenticatedUser.username}. ${syncResult.exceptionOrNull()?.message ?: ""}")
             }
         } catch (e: Exception) {
@@ -136,8 +131,9 @@ class SyncEngine(
     }
 
     /**
-     * Lightweight foreground polling: checks GET /api/v1/sync/version and triggers full syncNow()
-     * only if serverRevision moved ahead or local device has unsynced edits.
+     * Lightweight foreground polling: checks GET /api/v1/sync/version first so any admin
+     * Full Catalog Reset (catalogEpoch increment) triggers an atomic master pull BEFORE any
+     * stale local rows are pushed.
      */
     suspend fun checkVersionAndSyncIfNeeded() = withContext(Dispatchers.IO) {
         val prefs = preferencesStore.getPreferencesOnce()
@@ -146,10 +142,6 @@ class SyncEngine(
             return@withContext
         }
         val dirtyCount = countPendingChanges()
-        if (dirtyCount > 0) {
-            syncNow()
-            return@withContext
-        }
         try {
             val service = HearthsteadSyncClient.createService(prefs.serverUrl)
             val res = service.getSyncVersion(HearthsteadSyncClient.bearerHeader(prefs.userApiKey))
@@ -164,11 +156,19 @@ class SyncEngine(
                     _status.value = SyncUiStatus.AuthError("Key revoked or invalid — reconnect in Server Sync")
                 }
                 res.isSuccessful -> {
-                    val remoteRev = res.body()?.serverRevision ?: prefs.lastSyncedRevision
-                    if (remoteRev > prefs.lastSyncedRevision) {
-                        syncNow()
-                    } else if (_status.value !is SyncUiStatus.Synced) {
-                        _status.value = SyncUiStatus.Synced(prefs.lastSyncedAtMs, remoteRev)
+                    val versionBody = res.body()
+                    val remoteRev = versionBody?.serverRevision ?: prefs.lastSyncedRevision
+                    val remoteEpoch = versionBody?.catalogEpoch ?: prefs.lastSyncedCatalogEpoch
+                    when {
+                        prefs.lastSyncedCatalogEpoch == 0L || remoteEpoch > prefs.lastSyncedCatalogEpoch -> {
+                            syncNow(forceMasterReplace = true)
+                        }
+                        dirtyCount > 0 || remoteRev > prefs.lastSyncedRevision -> {
+                            syncNow(forceMasterReplace = false)
+                        }
+                        _status.value !is SyncUiStatus.Synced -> {
+                            _status.value = SyncUiStatus.Synced(prefs.lastSyncedAtMs, remoteRev)
+                        }
                     }
                 }
             }
@@ -181,10 +181,10 @@ class SyncEngine(
     }
 
     /**
-     * Full atomic push + pull delta sync against POST /api/v1/sync.
-     * Safe to call on app open, pull-to-refresh, or immediately after any local mutation.
+     * Full atomic push + pull delta sync against POST /api/v1/sync, or a pull-only atomic
+     * master catalog replacement on first link / admin Full Catalog Reset.
      */
-    suspend fun syncNow(): Result<Unit> = syncMutex.withLock {
+    suspend fun syncNow(forceMasterReplace: Boolean = false): Result<Unit> = syncMutex.withLock {
         withContext(Dispatchers.IO) {
             val prefs = preferencesStore.getPreferencesOnce()
             if (!prefs.isServerConnected) {
@@ -194,6 +194,72 @@ class SyncEngine(
 
             _status.value = SyncUiStatus.Syncing
             try {
+                val service = HearthsteadSyncClient.createService(prefs.serverUrl)
+                val bearer = HearthsteadSyncClient.bearerHeader(prefs.userApiKey)
+                var replaceMaster = forceMasterReplace || prefs.lastSyncedCatalogEpoch == 0L
+
+                // Guard against pushing stale pre-reset rows if an admin ran Full Catalog Reset.
+                if (!replaceMaster && countPendingChanges() > 0) {
+                    val versionRes = service.getSyncVersion(bearer)
+                    when {
+                        versionRes.code() == 503 -> {
+                            val pending = countPendingChanges()
+                            val msg = "Server in Maintenance Mode — $pending change(s) queued offline"
+                            _status.value = SyncUiStatus.MaintenanceOffline(pending, msg)
+                            return@withContext Result.failure(IllegalStateException(msg))
+                        }
+                        versionRes.code() == 401 -> {
+                            val msg = "Secret key revoked or invalid. Reconnect in Server Sync."
+                            _status.value = SyncUiStatus.AuthError(msg)
+                            return@withContext Result.failure(IllegalStateException(msg))
+                        }
+                        versionRes.isSuccessful -> {
+                            val remoteEpoch = versionRes.body()?.catalogEpoch ?: prefs.lastSyncedCatalogEpoch
+                            if (remoteEpoch > prefs.lastSyncedCatalogEpoch) {
+                                replaceMaster = true
+                            }
+                        }
+                    }
+                }
+
+                if (replaceMaster) {
+                    val response = service.syncBatch(
+                        bearerAuth = bearer,
+                        request = SyncRequest(
+                            lastSyncedRevision = 0L,
+                            push = SyncPushPayload()
+                        )
+                    )
+                    val handledError = handleSyncErrorCode(response.code(), response.isSuccessful && response.body() != null)
+                    if (handledError != null) return@withContext handledError
+
+                    val body = response.body()!!
+                    replaceLocalFromServer(body.pull)
+                    preferencesStore.markAllLocalPacksApplied()
+
+                    val authRole = runCatching { PartnerRole.valueOf(body.authenticatedUser.role) }
+                        .getOrDefault(prefs.effectiveRole)
+
+                    preferencesStore.applyRemoteHouseholdDirectory(
+                        authenticatedUsername = body.authenticatedUser.username,
+                        authenticatedRole = authRole,
+                        partner1Name = body.household.partner1Name,
+                        partner2Name = body.household.partner2Name,
+                        childName = body.household.childName,
+                        toddlerName = body.household.toddlerName,
+                        weeklyStarGoal = body.household.weeklyStarGoal,
+                        weeklyRewardTitle = body.household.weeklyRewardTitle,
+                        youngChildHelperEnabled = body.household.youngChildHelperEnabled,
+                        remoteSettingsUpdatedAtMs = body.household.updatedAtMs,
+                        serverRevision = body.serverRevision,
+                        catalogEpoch = body.catalogEpoch
+                    )
+
+                    val nowMs = System.currentTimeMillis()
+                    _status.value = SyncUiStatus.Synced(nowMs, body.serverRevision)
+                    return@withContext Result.success(Unit)
+                }
+
                 val allSystems = systemDao.getAllSystemsIncludingDeleted()
                 val systemIdToSyncId = allSystems.associate { it.id to it.syncId }
                 val allTasks = taskDao.getAllTasksOnce()
@@ -325,40 +391,55 @@ class SyncEngine(
                     } else null
                 )
 
-                val service = HearthsteadSyncClient.createService(prefs.serverUrl)
                 val response = service.syncBatch(
-                    bearerAuth = HearthsteadSyncClient.bearerHeader(prefs.userApiKey),
+                    bearerAuth = bearer,
                     request = SyncRequest(
                         lastSyncedRevision = prefs.lastSyncedRevision,
                         push = pushPayload
                     )
                 )
 
-                when {
-                    response.code() == 503 -> {
-                        val pending = countPendingChanges()
-                        val msg = "Server in Maintenance Mode — $pending change(s) queued offline"
-                        _status.value = SyncUiStatus.MaintenanceOffline(pending, msg)
-                        return@withContext Result.failure(IllegalStateException(msg))
-                    }
-                    response.code() == 401 -> {
-                        val msg = "Secret key revoked or invalid. Reconnect in Server Sync."
-                        _status.value = SyncUiStatus.AuthError(msg)
-                        return@withContext Result.failure(IllegalStateException(msg))
-                    }
-                    response.code() == 429 -> {
-                        val msg = "Rate limited by server. Will retry shortly."
-                        _status.value = SyncUiStatus.OfflinePending(countPendingChanges(), msg)
-                        return@withContext Result.failure(IllegalStateException(msg))
-                    }
-                    !response.isSuccessful || response.body() == null -> {
-                        val msg = "Sync failed (HTTP ${response.code()}). Working offline."
-                        _status.value = SyncUiStatus.OfflinePending(countPendingChanges(), msg)
-                        return@withContext Result.failure(IllegalStateException(msg))
-                    }
-                }
+                val handledError = handleSyncErrorCode(response.code(), response.isSuccessful && response.body() != null)
+                if (handledError != null) return@withContext handledError
 
                 val body = response.body()!!
+
+                // If the server's catalogEpoch advanced concurrently, immediately perform a full
+                // pull-only replacement so this device cleanly adopts the reset master catalog.
+                if (body.catalogEpoch > prefs.lastSyncedCatalogEpoch) {
+                    val freshResponse = service.syncBatch(
+                        bearerAuth = bearer,
+                        request = SyncRequest(
+                            lastSyncedRevision = 0L,
+                            push = SyncPushPayload()
+                        )
+                    )
+                    val freshError = handleSyncErrorCode(freshResponse.code(), freshResponse.isSuccessful && freshResponse.body() != null)
+                    if (freshError != null) return@withContext freshError
+
+                    val freshBody = freshResponse.body()!!
+                    replaceLocalFromServer(freshBody.pull)
+                    preferencesStore.markAllLocalPacksApplied()
+                    val authRole = runCatching { PartnerRole.valueOf(freshBody.authenticatedUser.role) }
+                        .getOrDefault(prefs.effectiveRole)
+                    preferencesStore.applyRemoteHouseholdDirectory(
+                        authenticatedUsername = freshBody.authenticatedUser.username,
+                        authenticatedRole = authRole,
+                        partner1Name = freshBody.household.partner1Name,
+                        partner2Name = freshBody.household.partner2Name,
+                        childName = freshBody.household.childName,
+                        toddlerName = freshBody.household.toddlerName,
+                        weeklyStarGoal = freshBody.household.weeklyStarGoal,
+                        weeklyRewardTitle = freshBody.household.weeklyRewardTitle,
+                        youngChildHelperEnabled = freshBody.household.youngChildHelperEnabled,
+                        remoteSettingsUpdatedAtMs = freshBody.household.updatedAtMs,
+                        serverRevision = freshBody.serverRevision,
+                        catalogEpoch = freshBody.catalogEpoch
+                    )
+                    val nowMs = System.currentTimeMillis()
+                    _status.value = SyncUiStatus.Synced(nowMs, freshBody.serverRevision)
+                    return@withContext Result.success(Unit)
+                }
 
                 // Clear dirty flags for pushed items
                 if (dirtySystems.isNotEmpty()) systemDao.clearDirtyBySyncIds(dirtySystems.map { it.syncId })
@@ -385,7 +466,8 @@ class SyncEngine(
                     weeklyRewardTitle = body.household.weeklyRewardTitle,
                     youngChildHelperEnabled = body.household.youngChildHelperEnabled,
                     remoteSettingsUpdatedAtMs = body.household.updatedAtMs,
-                    serverRevision = body.serverRevision
+                    serverRevision = body.serverRevision,
+                    catalogEpoch = body.catalogEpoch
                 )
 
                 val nowMs = System.currentTimeMillis()
@@ -401,6 +483,57 @@ class SyncEngine(
                 _status.value = SyncUiStatus.OfflinePending(pending, msg)
                 Result.failure(e)
             }
+        }
+    }
+
+    private suspend fun handleSyncErrorCode(code: Int, isValidBody: Boolean): Result<Unit>? {
+        return when {
+            code == 503 -> {
+                val pending = countPendingChanges()
+                val msg = "Server in Maintenance Mode — $pending change(s) queued offline"
+                _status.value = SyncUiStatus.MaintenanceOffline(pending, msg)
+                Result.failure(IllegalStateException(msg))
+            }
+            code == 401 -> {
+                val msg = "Secret key revoked or invalid. Reconnect in Server Sync."
+                _status.value = SyncUiStatus.AuthError(msg)
+                Result.failure(IllegalStateException(msg))
+            }
+            code == 429 -> {
+                val msg = "Rate limited by server. Will retry shortly."
+                _status.value = SyncUiStatus.OfflinePending(countPendingChanges(), msg)
+                Result.failure(IllegalStateException(msg))
+            }
+            !isValidBody -> {
+                val msg = "Sync failed (HTTP $code). Working offline."
+                _status.value = SyncUiStatus.OfflinePending(countPendingChanges(), msg)
+                Result.failure(IllegalStateException(msg))
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Atomically replaces all six local Room catalog tables with the authoritative snapshot
+     * pulled from the self-hosted server (used on first link and after an admin Full Catalog Reset).
+     */
+    internal suspend fun replaceLocalFromServer(pull: SyncPullPayload) {
+        val activePull = SyncPullPayload(
+            systems = pull.systems.filter { it.deletedAtMs == null },
+            tasks = pull.tasks.filter { it.deletedAtMs == null },
+            serviceLogs = pull.serviceLogs.filter { it.deletedAtMs == null },
+            toddlerChores = pull.toddlerChores.filter { it.deletedAtMs == null },
+            completionEvents = pull.completionEvents.filter { it.deletedAtMs == null },
+            supplyItems = pull.supplyItems.filter { it.deletedAtMs == null }
+        )
+        database.withTransaction {
+            completionDao.clearAll()
+            logDao.clearAll()
+            supplyDao.clearAll()
+            toddlerDao.clearAll()
+            taskDao.clearAll()
+            systemDao.clearAll()
+            mergePullPayload(activePull)
         }
     }
 

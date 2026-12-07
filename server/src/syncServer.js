@@ -110,6 +110,7 @@ export function createSyncServer({
           },
           household: store.getHouseholdDirectoryAndSettings(),
           serverRevision: store.getServerRevision(),
+          catalogEpoch: store.getCatalogEpoch(),
           maintenanceMode: store.isMaintenanceMode(),
           serverTimeMs: Date.now()
         });
@@ -118,6 +119,7 @@ export function createSyncServer({
       if (method === 'GET' && pathname === '/api/v1/sync/version') {
         return sendJson(res, 200, {
           serverRevision: store.getServerRevision(),
+          catalogEpoch: store.getCatalogEpoch(),
           maintenanceMode: false,
           serverTimeMs: Date.now()
         });

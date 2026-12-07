@@ -179,6 +179,7 @@ export function createAdminServer({
       if (method === 'GET' && pathname === '/admin/api/dashboard') {
         return sendJson(res, 200, {
           serverRevision: store.getServerRevision(),
+          catalogEpoch: store.getCatalogEpoch(),
           maintenanceMode: store.isMaintenanceMode(),
           nodeVersion: process.version,
           uptimeSec: Math.floor(process.uptime()),
@@ -254,7 +255,20 @@ export function createAdminServer({
       // ==================== FULL CATALOG EDITOR API ====================
 
       if (method === 'GET' && pathname === '/admin/api/catalog') {
-        return sendJson(res, 200, store.getAdminCatalog());
+        return sendJson(res, 200, {
+          ...store.getAdminCatalog(),
+          catalogEpoch: store.getCatalogEpoch()
+        });
+      }
+
+      if (method === 'POST' && pathname === '/admin/api/catalog/deduplicate') {
+        const result = store.deduplicateCatalog('admin');
+        return sendJson(res, 200, result);
+      }
+
+      if (method === 'POST' && pathname === '/admin/api/catalog/reset') {
+        const result = store.resetCatalogToMaster('admin');
+        return sendJson(res, 200, result);
       }
 
       if (method === 'POST' && pathname === '/admin/api/tasks') {

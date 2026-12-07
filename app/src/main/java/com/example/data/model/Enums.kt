@@ -74,6 +74,7 @@ data class HouseholdPreferences(
     val authenticatedRole: PartnerRole? = null,
     val authenticatedUsername: String = "",
     val lastSyncedRevision: Long = 0L,
+    val lastSyncedCatalogEpoch: Long = 0L,
     val lastSyncedAtMs: Long = 0L,
     val settingsUpdatedAtMs: Long = 0L,
     val remindersEnabled: Boolean = false,

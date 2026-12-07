@@ -752,6 +752,20 @@ test('src/index.js entrypoint boots cleanly, serves health & admin endpoints, an
       child.kill('SIGTERM');
     });
     assert.equal(exitCode, 0);
+
+    // Verify fresh server boot automatically seeded the deterministic master catalog
+    const bootedStore = new HearthsteadStore(path.join(tmpDir, 'hearthstead.db'));
+    try {
+      const bootedCatalog = bootedStore.getAdminCatalog();
+      assert.equal(bootedCatalog.systems.length, 14);
+      assert.equal(bootedCatalog.tasks.length, 67);
+      assert.equal(bootedCatalog.supplyItems.length, 12);
+      assert.equal(bootedCatalog.toddlerChores.length, 6);
+      assert.equal(bootedCatalog.serviceLogs.length, 4);
+      assert.equal(bootedStore.getCatalogEpoch(), 1);
+    } finally {
+      bootedStore.close();
+    }
   } finally {
     if (child.exitCode === null) {
       child.kill('SIGKILL');
@@ -759,5 +773,425 @@ test('src/index.js entrypoint boots cleanly, serves health & admin endpoints, an
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('seedMasterCatalogIfEmpty seeds deterministic catalog once and never duplicates or overwrites live data', () => {
+  const store = new HearthsteadStore(':memory:');
+  try {
+    const first = store.seedMasterCatalogIfEmpty('test-boot');
+    assert.equal(first.seeded, true);
+    assert.equal(first.counts.systems, 14);
+    assert.equal(first.counts.tasks, 67);
+    assert.equal(first.counts.supplyItems, 12);
+    assert.equal(first.counts.toddlerChores, 6);
+    assert.equal(first.counts.serviceLogs, 4);
+
+    const catalog = store.getAdminCatalog();
+    assert.ok(catalog.systems.every((s) => s.syncId.startsWith('seed-sys-')));
+    assert.ok(catalog.tasks.every((t) => t.syncId.startsWith('seed-task-')));
+    assert.ok(catalog.supplyItems.every((s) => s.syncId.startsWith('seed-supply-')));
+    assert.ok(catalog.toddlerChores.every((c) => c.syncId.startsWith('seed-toddler-')));
+    assert.ok(catalog.serviceLogs.every((l) => l.syncId.startsWith('seed-log-')));
+
+    // Calling again is a no-op
+    const second = store.seedMasterCatalogIfEmpty('test-boot');
+    assert.equal(second.seeded, false);
+    assert.equal(store.getAdminCatalog().tasks.length, 67);
+  } finally {
+    store.close();
+  }
+
+  // Never overwrites a database that already has live user records
+  const liveStore = new HearthsteadStore(':memory:');
+  try {
+    liveStore.adminCreateTask({ title: 'Existing live task' }, 'admin');
+    const result = liveStore.seedMasterCatalogIfEmpty('test-boot');
+    assert.equal(result.seeded, false);
+    assert.equal(liveStore.getAdminCatalog().tasks.length, 1);
+  } finally {
+    liveStore.close();
+  }
+});
+
+test('admin deduplicate API removes duplicate records, remaps foreign keys, preserves history, and syncs tombstones', async () => {
+  const store = new HearthsteadStore(':memory:');
+  const syncServer = createSyncServer({ store, trustProxy: false });
+  const adminServer = createAdminServer({
+    store,
+    adminPasswordEnv: 'DedupAdminPass2026!',
+    runCveScanFn: async () => ({
+      checkedAtMs: Date.now(),
+      nodeVersion: process.version,
+      componentsCount: 2,
+      npmDependenciesCount: 0,
+      recommendedAction: 'NONE',
+      summary: 'OK',
+      findings: [],
+      errors: []
+    })
+  });
+
+  const syncUrl = await startServer(syncServer);
+  const adminUrl = await startServer(adminServer);
+
+  try {
+    const loginRes = await fetch(`${adminUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'DedupAdminPass2026!' })
+    }).then((r) => r.json());
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginRes.token}`
+    };
+
+    const p1 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Joshua', role: 'PARTNER_1' })
+    }).then((r) => r.json());
+    const p2 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Cady', role: 'PARTNER_2' })
+    }).then((r) => r.json());
+
+    const now = Date.now();
+    const receiptB64 = Buffer.from('receipt-bytes').toString('base64');
+
+    // Simulate two phones that previously uploaded duplicate starter items with random UUIDs
+    const pushRes = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p1.secretKey}` },
+      body: JSON.stringify({
+        lastSyncedRevision: 0,
+        push: {
+          systems: [
+            {
+              syncId: 'seed-sys-furnace',
+              name: 'Furnace & Central AC',
+              category: 'HVAC',
+              condition: 'REFRESHED',
+              installEra: '2016',
+              modelOrSpec: 'High-efficiency',
+              filterOrSupplyNote: '16x25x1 MERV-11',
+              safetyOrWatchNote: '',
+              iconKey: 'hvac',
+              houseFloor: 'BASEMENT',
+              updatedAtMs: now - 1000,
+              deletedAtMs: null
+            },
+            {
+              syncId: 'rand-sys-furnace-dup',
+              name: 'Furnace & Central AC',
+              category: 'HVAC',
+              condition: 'REFRESHED',
+              installEra: '2016',
+              modelOrSpec: 'High-efficiency',
+              filterOrSupplyNote: '16x25x1 MERV-11',
+              safetyOrWatchNote: '',
+              iconKey: 'hvac',
+              houseFloor: 'BASEMENT',
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          tasks: [
+            {
+              syncId: 'seed-task-furnace-filter',
+              title: 'Replace MERV-11 furnace filter',
+              description: '',
+              category: 'SYSTEM_MAINTENANCE',
+              season: null,
+              systemSyncId: 'seed-sys-furnace',
+              assignee: 'PARTNER_1',
+              effortPoints: 1,
+              cadenceDays: 90,
+              nextDueEpochDay: 20550,
+              lastCompletedEpochDay: 20460,
+              auroraTip: '',
+              isSeasonalDoneThisCycle: false,
+              isQuietAfterBedtime: true,
+              alternatesPartners: false,
+              isTemporary: false,
+              houseFloor: 'BASEMENT',
+              isSurvivalEssential: false,
+              microSteps: '',
+              updatedAtMs: now - 1000,
+              deletedAtMs: null
+            },
+            {
+              syncId: 'rand-task-furnace-filter-dup',
+              title: 'Replace MERV-11 furnace filter',
+              description: '',
+              category: 'SYSTEM_MAINTENANCE',
+              season: null,
+              systemSyncId: 'rand-sys-furnace-dup',
+              assignee: 'PARTNER_1',
+              effortPoints: 1,
+              cadenceDays: 90,
+              nextDueEpochDay: 20500,
+              lastCompletedEpochDay: null,
+              auroraTip: '',
+              isSeasonalDoneThisCycle: false,
+              isQuietAfterBedtime: true,
+              alternatesPartners: false,
+              isTemporary: false,
+              houseFloor: 'BASEMENT',
+              isSurvivalEssential: false,
+              microSteps: '',
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          serviceLogs: [
+            {
+              syncId: 'log-dup-1',
+              systemSyncId: 'seed-sys-furnace',
+              performedEpochDay: 20460,
+              performedBy: 'PARTNER_1',
+              summary: 'Swapped MERV-11 filter',
+              costCents: 1800,
+              notes: '',
+              vendorName: 'Ace',
+              receiptPhotoBase64: '',
+              updatedAtMs: now - 500,
+              deletedAtMs: null
+            },
+            {
+              syncId: 'log-dup-2',
+              systemSyncId: 'rand-sys-furnace-dup',
+              performedEpochDay: 20460,
+              performedBy: 'PARTNER_1',
+              summary: 'Swapped MERV-11 filter',
+              costCents: 1800,
+              notes: '',
+              vendorName: 'Ace',
+              receiptPhotoBase64: receiptB64,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          supplyItems: [
+            {
+              syncId: 'seed-supply-furnace-filters',
+              name: 'Furnace air filters',
+              category: 'HOME_SYSTEM',
+              specOrSize: '16x25x1 MERV-11',
+              quantityNote: 'Keep 2',
+              systemSyncId: 'seed-sys-furnace',
+              needsRestock: false,
+              markedLowBy: null,
+              updatedAtMs: now - 500,
+              deletedAtMs: null
+            },
+            {
+              syncId: 'rand-supply-furnace-dup',
+              name: 'Furnace air filters',
+              category: 'HOME_SYSTEM',
+              specOrSize: '16x25x1 MERV-11',
+              quantityNote: 'Keep 2',
+              systemSyncId: 'rand-sys-furnace-dup',
+              needsRestock: true,
+              markedLowBy: 'PARTNER_2',
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          toddlerChores: [
+            {
+              syncId: 'seed-toddler-toys',
+              title: 'Put toys in bin',
+              encouragement: 'Great job!',
+              iconKey: 'toys',
+              starsEarnedThisWeek: 1,
+              completedToday: false,
+              updatedAtMs: now - 500,
+              deletedAtMs: null
+            },
+            {
+              syncId: 'rand-toddler-toys-dup',
+              title: 'Put toys in bin',
+              encouragement: 'Great job!',
+              iconKey: 'toys',
+              starsEarnedThisWeek: 4,
+              completedToday: true,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ],
+          completionEvents: [
+            {
+              syncId: 'evt-linked-to-dup',
+              taskSyncId: 'rand-task-furnace-filter-dup',
+              taskTitle: 'Replace MERV-11 furnace filter',
+              completedBy: 'PARTNER_1',
+              effortPoints: 1,
+              completedEpochDay: 20460,
+              previousDueEpochDay: 20460,
+              previousLastCompletedEpochDay: null,
+              previousSeasonalDone: false,
+              previousAssignee: 'PARTNER_1',
+              linkedServiceLogSyncId: null,
+              updatedAtMs: now,
+              deletedAtMs: null
+            }
+          ]
+        }
+      })
+    }).then((r) => r.json());
+
+    const revBeforeDedup = pushRes.serverRevision;
+
+    // Run Admin Deduplicate endpoint
+    const dedupRes = await fetch(`${adminUrl}/admin/api/catalog/deduplicate`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({})
+    });
+    assert.equal(dedupRes.status, 200);
+    const dedupBody = await dedupRes.json();
+    assert.equal(dedupBody.removed.systems, 1);
+    assert.equal(dedupBody.removed.tasks, 1);
+    assert.equal(dedupBody.removed.supplyItems, 1);
+    assert.equal(dedupBody.removed.toddlerChores, 1);
+    assert.equal(dedupBody.removed.serviceLogs, 1);
+    assert.equal(dedupBody.removed.total, 5);
+    assert.ok(dedupBody.serverRevision > revBeforeDedup);
+
+    // Verify canonical survivors preserved all merged history/flags/photos
+    const catalog = await fetch(`${adminUrl}/admin/api/catalog`, {
+      headers: { Authorization: `Bearer ${loginRes.token}` }
+    }).then((r) => r.json());
+    assert.equal(catalog.systems.length, 1);
+    assert.equal(catalog.systems[0].syncId, 'seed-sys-furnace');
+    assert.equal(catalog.tasks.length, 1);
+    assert.equal(catalog.tasks[0].syncId, 'seed-task-furnace-filter');
+    assert.equal(catalog.tasks[0].systemSyncId, 'seed-sys-furnace');
+    assert.equal(catalog.supplyItems.length, 1);
+    assert.equal(catalog.supplyItems[0].syncId, 'seed-supply-furnace-filters');
+    assert.equal(catalog.supplyItems[0].needsRestock, true);
+    assert.equal(catalog.supplyItems[0].markedLowBy, 'PARTNER_2');
+    assert.equal(catalog.toddlerChores.length, 1);
+    assert.equal(catalog.toddlerChores[0].syncId, 'seed-toddler-toys');
+    assert.equal(catalog.toddlerChores[0].starsEarnedThisWeek, 4);
+    assert.equal(catalog.toddlerChores[0].completedToday, true);
+    assert.equal(catalog.serviceLogs.length, 1);
+    assert.equal(catalog.serviceLogs[0].systemSyncId, 'seed-sys-furnace');
+    assert.equal(catalog.serviceLogs[0].receiptPhotoBase64, receiptB64);
+
+    // Connected phone pulling delta since revBeforeDedup receives soft-delete tombstones & remapped completion event
+    const p2Delta = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p2.secretKey}` },
+      body: JSON.stringify({ lastSyncedRevision: revBeforeDedup, push: {} })
+    }).then((r) => r.json());
+
+    const deletedTaskDup = p2Delta.pull.tasks.find((t) => t.syncId === 'rand-task-furnace-filter-dup');
+    assert.ok(deletedTaskDup && deletedTaskDup.deletedAtMs > 0);
+    const remappedEvent = p2Delta.pull.completionEvents.find((e) => e.syncId === 'evt-linked-to-dup');
+    assert.ok(remappedEvent);
+    assert.equal(remappedEvent.taskSyncId, 'seed-task-furnace-filter');
+  } finally {
+    await stopServer(syncServer);
+    await stopServer(adminServer);
+    store.close();
+  }
+});
+
+test('admin full catalog reset re-seeds master catalog, increments catalogEpoch, and preserves users and keys', async () => {
+  const store = new HearthsteadStore(':memory:');
+  store.seedMasterCatalogIfEmpty('test-init');
+  const syncServer = createSyncServer({ store, trustProxy: false });
+  const adminServer = createAdminServer({
+    store,
+    adminPasswordEnv: 'ResetAdminPass2026!',
+    runCveScanFn: async () => ({
+      checkedAtMs: Date.now(),
+      nodeVersion: process.version,
+      componentsCount: 2,
+      npmDependenciesCount: 0,
+      recommendedAction: 'NONE',
+      summary: 'OK',
+      findings: [],
+      errors: []
+    })
+  });
+
+  const syncUrl = await startServer(syncServer);
+  const adminUrl = await startServer(adminServer);
+
+  try {
+    const loginRes = await fetch(`${adminUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'ResetAdminPass2026!' })
+    }).then((r) => r.json());
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginRes.token}`
+    };
+
+    const p1 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Joshua', role: 'PARTNER_1' })
+    }).then((r) => r.json());
+
+    await fetch(`${adminUrl}/admin/api/settings`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ weeklyRewardTitle: 'Denver Zoo Trip', weeklyStarGoal: 12 })
+    });
+
+    // Add an extra junk task before reset
+    await fetch(`${adminUrl}/admin/api/tasks`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ title: 'Duplicate junk task' })
+    });
+    assert.equal(store.getAdminCatalog().tasks.length, 68);
+
+    const versionBefore = await fetch(`${syncUrl}/api/v1/sync/version`, {
+      headers: { Authorization: `Bearer ${p1.secretKey}` }
+    }).then((r) => r.json());
+    assert.equal(versionBefore.catalogEpoch, 1);
+
+    // Execute Full Catalog Reset
+    const resetRes = await fetch(`${adminUrl}/admin/api/catalog/reset`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({})
+    });
+    assert.equal(resetRes.status, 200);
+    const resetBody = await resetRes.json();
+    assert.equal(resetBody.catalogEpoch, 2);
+    assert.equal(resetBody.seeded.systems, 14);
+    assert.equal(resetBody.seeded.tasks, 67);
+    assert.equal(resetBody.seeded.supplyItems, 12);
+    assert.equal(resetBody.seeded.toddlerChores, 6);
+    assert.equal(resetBody.seeded.serviceLogs, 4);
+
+    // Existing user key and household settings MUST remain intact, and catalogEpoch must be 2
+    const whoamiAfter = await fetch(`${syncUrl}/api/v1/auth/whoami`, {
+      headers: { Authorization: `Bearer ${p1.secretKey}` }
+    });
+    assert.equal(whoamiAfter.status, 200);
+    const whoamiJson = await whoamiAfter.json();
+    assert.equal(whoamiJson.authenticatedUser.username, 'Joshua');
+    assert.equal(whoamiJson.catalogEpoch, 2);
+    assert.equal(whoamiJson.household.weeklyRewardTitle, 'Denver Zoo Trip');
+    assert.equal(whoamiJson.household.weeklyStarGoal, 12);
+
+    const versionAfter = await fetch(`${syncUrl}/api/v1/sync/version`, {
+      headers: { Authorization: `Bearer ${p1.secretKey}` }
+    }).then((r) => r.json());
+    assert.equal(versionAfter.catalogEpoch, 2);
+  } finally {
+    await stopServer(syncServer);
+    await stopServer(adminServer);
+    store.close();
+  }
+});
+
 
 

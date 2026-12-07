@@ -16,7 +16,11 @@ import com.example.data.model.SupplyCategory
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
 import com.example.data.remote.HearthsteadSyncClient
+import com.example.data.remote.RemoteHomeSystem
 import com.example.data.remote.RemoteHouseholdTask
+import com.example.data.remote.RemoteServiceLog
+import com.example.data.remote.RemoteSupplyItem
+import com.example.data.remote.RemoteToddlerChore
 import com.example.data.remote.SyncPullPayload
 import com.example.data.repository.HomeLedgerRepository
 import com.example.reminders.GentleReminderEvaluator
@@ -626,6 +630,7 @@ class ExampleRobolectricTest {
         Dispatchers.setMain(testDispatcher)
         val viewModelStore = ViewModelStore()
         try {
+            repository.ensureSeeded()
             val today = DateUtils.todayEpochDay()
             repository.addTask(
                 title = "Overdue survival essential",
@@ -890,6 +895,182 @@ class ExampleRobolectricTest {
         val daytimeWidgetTasks = HearthsteadWidgetUpdater.selectPriorityTasks(tasks, today, isQuietHours = false)
         assertEquals(3, daytimeWidgetTasks.size)
         assertEquals(topFloorTask.id, daytimeWidgetTasks.first().id)
+    }
+
+    @Test
+    fun `deterministic seedIds match master catalog and replaceLocalFromServer atomically replaces local data`() = runTest {
+        val today = 20_500L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyChoreDivisionIfNeeded(db, today)
+        AuroraHomeSeeder.applyExpandedCatalogPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyHouseLayoutPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyAdhdHouseholdPackIfNeeded(db, today)
+        AuroraHomeSeeder.applySuppliesPackIfNeeded(db)
+
+        val seededSystems = db.homeSystemDao().getAllSystemsOnce()
+        val seededTasks = db.householdTaskDao().getAllTasksOnce()
+        val seededSupplies = db.supplyItemDao().getAllSuppliesOnce()
+        val seededToddler = db.toddlerChoreDao().observeAllToddlerChores().first()
+
+        assertEquals(14, seededSystems.size)
+        assertEquals(67, seededTasks.size)
+        assertEquals(12, seededSupplies.size)
+        assertEquals(6, seededToddler.size)
+        assertTrue(seededSystems.all { it.syncId.startsWith("seed-sys-") })
+        assertTrue(seededTasks.all { it.syncId.startsWith("seed-task-") })
+        assertTrue(seededSupplies.all { it.syncId.startsWith("seed-supply-") })
+        assertTrue(seededToddler.all { it.syncId.startsWith("seed-toddler-") })
+
+        // Add an extra local-only task simulating pre-link state that should be replaced by server master catalog
+        repository.addTask(
+            title = "Local pre-link duplicate task",
+            description = "",
+            category = TaskCategory.DAILY_CHORE,
+            season = null,
+            systemId = null,
+            assignee = PartnerRole.PARTNER_1,
+            effortPoints = 1,
+            cadenceDays = 1,
+            todayEpochDay = today
+        )
+        assertTrue(repository.syncEngine.countPendingChanges() > 0)
+
+        // Atomically replace local Room database with authoritative server snapshot
+        val nowMs = System.currentTimeMillis()
+        repository.syncEngine.replaceLocalFromServer(
+            SyncPullPayload(
+                systems = listOf(
+                    RemoteHomeSystem(
+                        syncId = "seed-sys-furnace",
+                        name = "Furnace & Central AC",
+                        category = "HVAC",
+                        condition = SystemCondition.REFRESHED.name,
+                        installEra = "Updated 2016",
+                        modelOrSpec = "High-efficiency furnace",
+                        filterOrSupplyNote = "16x25x1 MERV-11",
+                        safetyOrWatchNote = "",
+                        iconKey = "hvac",
+                        houseFloor = HouseFloor.BASEMENT.name,
+                        updatedAtMs = nowMs
+                    )
+                ),
+                tasks = listOf(
+                    RemoteHouseholdTask(
+                        syncId = "seed-task-furnace-filter",
+                        title = "Replace MERV-11 furnace filter",
+                        description = "",
+                        category = TaskCategory.SYSTEM_MAINTENANCE.name,
+                        season = null,
+                        systemSyncId = "seed-sys-furnace",
+                        assignee = PartnerRole.PARTNER_1.name,
+                        effortPoints = 1,
+                        cadenceDays = 90,
+                        nextDueEpochDay = today + 15L,
+                        lastCompletedEpochDay = null,
+                        auroraTip = "",
+                        isSeasonalDoneThisCycle = false,
+                        isQuietAfterBedtime = true,
+                        alternatesPartners = false,
+                        houseFloor = HouseFloor.BASEMENT.name,
+                        updatedAtMs = nowMs
+                    ),
+                    RemoteHouseholdTask(
+                        syncId = "deleted-tombstone-task",
+                        title = "Should be ignored on full replace",
+                        description = "",
+                        category = TaskCategory.DAILY_CHORE.name,
+                        season = null,
+                        systemSyncId = null,
+                        assignee = PartnerRole.PARTNER_1.name,
+                        effortPoints = 1,
+                        cadenceDays = 1,
+                        nextDueEpochDay = today,
+                        lastCompletedEpochDay = null,
+                        auroraTip = "",
+                        isSeasonalDoneThisCycle = false,
+                        isQuietAfterBedtime = true,
+                        alternatesPartners = false,
+                        updatedAtMs = nowMs,
+                        deletedAtMs = nowMs
+                    )
+                ),
+                serviceLogs = listOf(
+                    RemoteServiceLog(
+                        syncId = "seed-log-furnace-baseline",
+                        systemSyncId = "seed-sys-furnace",
+                        performedEpochDay = today - 30L,
+                        performedBy = PartnerRole.PARTNER_1.name,
+                        summary = "Baseline furnace check",
+                        costCents = 0,
+                        notes = "",
+                        updatedAtMs = nowMs
+                    )
+                ),
+                supplyItems = listOf(
+                    RemoteSupplyItem(
+                        syncId = "seed-supply-furnace-filters",
+                        name = "Furnace air filters",
+                        category = SupplyCategory.HOME_SYSTEM.name,
+                        specOrSize = "16x25x1 MERV-11",
+                        quantityNote = "Keep 2",
+                        systemSyncId = "seed-sys-furnace",
+                        needsRestock = true,
+                        markedLowBy = PartnerRole.PARTNER_2.name,
+                        updatedAtMs = nowMs
+                    )
+                ),
+                toddlerChores = listOf(
+                    RemoteToddlerChore(
+                        syncId = "seed-toddler-toys",
+                        title = "Put toys in the basket",
+                        encouragement = "Great job!",
+                        iconKey = "toys",
+                        starsEarnedThisWeek = 3,
+                        completedToday = true,
+                        updatedAtMs = nowMs
+                    )
+                )
+            )
+        )
+
+        val systemsAfter = db.homeSystemDao().getAllSystemsOnce()
+        val tasksAfter = db.householdTaskDao().getAllTasksOnce()
+        val suppliesAfter = db.supplyItemDao().getAllSuppliesOnce()
+        val toddlerAfter = db.toddlerChoreDao().observeAllToddlerChores().first()
+
+        assertEquals(1, systemsAfter.size)
+        assertEquals("seed-sys-furnace", systemsAfter.first().syncId)
+        assertEquals(1, tasksAfter.size)
+        assertEquals("seed-task-furnace-filter", tasksAfter.first().syncId)
+        assertEquals(systemsAfter.first().id, tasksAfter.first().systemId)
+        assertEquals(1, suppliesAfter.size)
+        assertEquals(systemsAfter.first().id, suppliesAfter.first().systemId)
+        assertTrue(suppliesAfter.first().needsRestock)
+        assertEquals(1, toddlerAfter.size)
+        assertEquals(3, toddlerAfter.first().starsEarnedThisWeek)
+        assertEquals(1, db.serviceLogDao().observeLogsForSystem(systemsAfter.first().id).first().size)
+        assertEquals(0, repository.syncEngine.countPendingChanges())
+    }
+
+    @Test
+    fun `ensureSeeded skips local starter seeding when device is already connected to server`() = runTest {
+        val prefsStore = HouseholdPreferencesStore(context)
+        try {
+            prefsStore.saveServerConnection(
+                serverUrl = "https://hearthstead.example.com",
+                userApiKey = "hs_test_secret_key_123456",
+                authenticatedRole = PartnerRole.PARTNER_1,
+                authenticatedUsername = "Joshua"
+            )
+            repository.ensureSeeded()
+            assertEquals(0, db.homeSystemDao().countSystems())
+            assertEquals(0, db.householdTaskDao().countTasks())
+        } finally {
+            prefsStore.disconnectServer()
+        }
     }
 }
 

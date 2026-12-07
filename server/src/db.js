@@ -9,6 +9,7 @@ import {
   hashApiKey,
   timingSafeHexEquals
 } from './crypto.js';
+import { buildMasterCatalog } from './seedCatalog.js';
 
 export const VALID_ROLES = new Set(['PARTNER_1', 'PARTNER_2', 'CHILD']);
 export const VALID_FLOORS = new Set([
@@ -288,6 +289,9 @@ export class HearthsteadStore {
     if (!this.getMeta('server_revision')) {
       this.setMeta('server_revision', '1');
     }
+    if (!this.getMeta('catalog_epoch')) {
+      this.setMeta('catalog_epoch', '1');
+    }
     if (!this.getMeta('maintenance_mode')) {
       this.setMeta('maintenance_mode', 'false');
     }
@@ -321,6 +325,16 @@ export class HearthsteadStore {
   nextRevision() {
     const next = this.getServerRevision() + 1;
     this.setMeta('server_revision', String(next));
+    return next;
+  }
+
+  getCatalogEpoch() {
+    return Number(this.getMeta('catalog_epoch') || '1');
+  }
+
+  bumpCatalogEpoch() {
+    const next = this.getCatalogEpoch() + 1;
+    this.setMeta('catalog_epoch', String(next));
     return next;
   }
 
@@ -1033,6 +1047,7 @@ export class HearthsteadStore {
 
     return {
       serverRevision: this.getServerRevision(),
+      catalogEpoch: this.getCatalogEpoch(),
       serverTimeMs: Date.now(),
       authenticatedUser: {
         id: user.id,
@@ -1660,5 +1675,505 @@ export class HearthsteadStore {
       .run(now, now, rev, syncId);
     this.logAudit('supply_deleted', actor, null, `Removed supply "${existing.name}"`);
     return true;
+  }
+
+  // ==================== MASTER CATALOG SEEDING, DEDUPLICATION & RESET ====================
+
+  _insertMasterCatalogRows(catalog, now, rev) {
+    const insertSys = this.db.prepare(`
+      INSERT INTO home_systems
+        (sync_id, name, category, condition, install_era, model_or_spec,
+         filter_or_supply_note, safety_or_watch_note, icon_key, house_floor,
+         updated_at_ms, deleted_at_ms, server_revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    `);
+    for (const s of catalog.systems) {
+      insertSys.run(
+        s.syncId,
+        s.name,
+        s.category,
+        s.condition,
+        s.installEra,
+        s.modelOrSpec,
+        s.filterOrSupplyNote,
+        s.safetyOrWatchNote,
+        s.iconKey,
+        normalizeFloor(s.houseFloor),
+        now,
+        rev
+      );
+    }
+
+    const insertLog = this.db.prepare(`
+      INSERT INTO service_logs
+        (sync_id, system_sync_id, performed_epoch_day, performed_by, summary, cost_cents,
+         notes, vendor_name, receipt_photo_base64, updated_at_ms, deleted_at_ms, server_revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    `);
+    for (const l of catalog.serviceLogs) {
+      insertLog.run(
+        l.syncId,
+        l.systemSyncId,
+        l.performedEpochDay,
+        l.performedBy,
+        l.summary,
+        l.costCents || 0,
+        l.notes || '',
+        l.vendorName || 'DIY',
+        l.receiptPhotoBase64 || '',
+        now,
+        rev
+      );
+    }
+
+    const insertTask = this.db.prepare(`
+      INSERT INTO household_tasks
+        (sync_id, title, description, category, season, system_sync_id, assignee,
+         effort_points, cadence_days, next_due_epoch_day, last_completed_epoch_day,
+         aurora_tip, is_seasonal_done_this_cycle, is_quiet_after_bedtime, alternates_partners,
+         is_temporary, house_floor, is_survival_essential, micro_steps,
+         handoff_from, handoff_to, handoff_note, handoff_at_ms,
+         updated_at_ms, deleted_at_ms, server_revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, 0, ?, ?, ?, NULL, NULL, '', NULL, ?, NULL, ?)
+    `);
+    for (const t of catalog.tasks) {
+      insertTask.run(
+        t.syncId,
+        t.title,
+        t.description || '',
+        t.category,
+        t.season || null,
+        t.systemSyncId || null,
+        t.assignee || 'UNASSIGNED',
+        t.effortPoints || 1,
+        t.cadenceDays || 7,
+        t.nextDueEpochDay,
+        t.auroraTip || '',
+        t.isQuietAfterBedtime ? 1 : 0,
+        t.alternatesPartners ? 1 : 0,
+        normalizeFloor(t.houseFloor),
+        t.isSurvivalEssential ? 1 : 0,
+        normalizeMicroSteps(t.microSteps || ''),
+        now,
+        rev
+      );
+    }
+
+    const insertToddler = this.db.prepare(`
+      INSERT INTO toddler_chores
+        (sync_id, title, encouragement, icon_key, stars_earned_this_week, completed_today,
+         updated_at_ms, deleted_at_ms, server_revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    `);
+    for (const c of catalog.toddlerChores) {
+      insertToddler.run(
+        c.syncId,
+        c.title,
+        c.encouragement,
+        c.iconKey || 'toys',
+        c.starsEarnedThisWeek || 0,
+        c.completedToday ? 1 : 0,
+        now,
+        rev
+      );
+    }
+
+    const insertSupply = this.db.prepare(`
+      INSERT INTO supply_items
+        (sync_id, name, category, spec_or_size, quantity_note, system_sync_id,
+         needs_restock, marked_low_by, updated_at_ms, deleted_at_ms, server_revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    `);
+    for (const item of catalog.supplyItems) {
+      insertSupply.run(
+        item.syncId,
+        item.name,
+        normalizeSupplyCategory(item.category),
+        item.specOrSize || '',
+        item.quantityNote || '',
+        item.systemSyncId || null,
+        item.needsRestock ? 1 : 0,
+        normalizeOptionalRole(item.markedLowBy),
+        now,
+        rev
+      );
+    }
+  }
+
+  /**
+   * Automatically seeds the deterministic master catalog on a fresh server boot
+   * when no home systems or tasks exist yet. Never overwrites existing live data.
+   */
+  seedMasterCatalogIfEmpty(actor = 'server-bootstrap') {
+    if (this.getMeta('catalog_seeded_v1') === 'true') {
+      return { seeded: false, reason: 'already_seeded' };
+    }
+    const existingSystems = this.db.prepare('SELECT COUNT(*) AS cnt FROM home_systems').get().cnt;
+    const existingTasks = this.db.prepare('SELECT COUNT(*) AS cnt FROM household_tasks').get().cnt;
+    if (existingSystems > 0 || existingTasks > 0) {
+      this.setMeta('catalog_seeded_v1', 'true');
+      return { seeded: false, reason: 'existing_data' };
+    }
+
+    const catalog = buildMasterCatalog();
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const rev = this.nextRevision();
+      this._insertMasterCatalogRows(catalog, now, rev);
+      this.setMeta('catalog_seeded_v1', 'true');
+      this.logAudit(
+        'catalog_seeded',
+        actor,
+        null,
+        `Seeded master household catalog (${catalog.systems.length} systems, ${catalog.tasks.length} tasks, ${catalog.supplyItems.length} supplies, ${catalog.toddlerChores.length} helper chores)`
+      );
+      this.db.exec('COMMIT;');
+      return {
+        seeded: true,
+        counts: {
+          systems: catalog.systems.length,
+          tasks: catalog.tasks.length,
+          supplyItems: catalog.supplyItems.length,
+          toddlerChores: catalog.toddlerChores.length,
+          serviceLogs: catalog.serviceLogs.length
+        },
+        serverRevision: this.getServerRevision(),
+        catalogEpoch: this.getCatalogEpoch()
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  /**
+   * Non-destructively deduplicates active Home Systems, Tasks, Supplies, Helper Chores,
+   * and identical Service Logs while remapping foreign references onto surviving canonical rows.
+   * Soft-deletes duplicates at a bumped server_revision so connected phones drop them automatically.
+   */
+  deduplicateCatalog(actor = 'admin') {
+    const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const now = Date.now();
+    const removed = {
+      systems: 0,
+      tasks: 0,
+      supplyItems: 0,
+      toddlerChores: 0,
+      serviceLogs: 0,
+      total: 0
+    };
+
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      let currentRev = this.getServerRevision();
+      let revBumped = false;
+      const bumpRev = () => {
+        if (!revBumped) {
+          currentRev += 1;
+          this.setMeta('server_revision', String(currentRev));
+          revBumped = true;
+        }
+        return currentRev;
+      };
+
+      // 1. Deduplicate Home Systems by normalized name
+      const activeSystems = this.db.prepare('SELECT * FROM home_systems WHERE deleted_at_ms IS NULL').all();
+      const systemGroups = new Map();
+      for (const sys of activeSystems) {
+        const key = norm(sys.name);
+        if (!key) continue;
+        if (!systemGroups.has(key)) systemGroups.set(key, []);
+        systemGroups.get(key).push(sys);
+      }
+
+      const logCountsBySys = new Map();
+      for (const r of this.db
+        .prepare('SELECT system_sync_id, COUNT(*) AS cnt FROM service_logs WHERE deleted_at_ms IS NULL GROUP BY system_sync_id')
+        .all()) {
+        logCountsBySys.set(r.system_sync_id, r.cnt);
+      }
+
+      const systemRemap = new Map();
+      const softDeleteSysStmt = this.db.prepare(
+        'UPDATE home_systems SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+
+      for (const group of systemGroups.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => {
+          const aSeed = a.sync_id.startsWith('seed-') ? 1 : 0;
+          const bSeed = b.sync_id.startsWith('seed-') ? 1 : 0;
+          if (bSeed !== aSeed) return bSeed - aSeed;
+          const aLogs = logCountsBySys.get(a.sync_id) || 0;
+          const bLogs = logCountsBySys.get(b.sync_id) || 0;
+          if (bLogs !== aLogs) return bLogs - aLogs;
+          return (b.updated_at_ms || 0) - (a.updated_at_ms || 0);
+        });
+        const survivor = group[0];
+        for (let i = 1; i < group.length; i += 1) {
+          const dup = group[i];
+          systemRemap.set(dup.sync_id, survivor.sync_id);
+          const delTs = Math.max(now, (dup.updated_at_ms || 0) + 1);
+          softDeleteSysStmt.run(delTs, delTs, bumpRev(), dup.sync_id);
+          removed.systems += 1;
+        }
+      }
+
+      // 2. Remap system_sync_id references on tasks, service_logs, and supply_items
+      if (systemRemap.size > 0) {
+        const remapTaskSys = this.db.prepare(
+          'UPDATE household_tasks SET system_sync_id = ?, updated_at_ms = MAX(updated_at_ms + 1, ?), server_revision = ? WHERE system_sync_id = ? AND deleted_at_ms IS NULL'
+        );
+        const remapLogSys = this.db.prepare(
+          'UPDATE service_logs SET system_sync_id = ?, updated_at_ms = MAX(updated_at_ms + 1, ?), server_revision = ? WHERE system_sync_id = ? AND deleted_at_ms IS NULL'
+        );
+        const remapSupplySys = this.db.prepare(
+          'UPDATE supply_items SET system_sync_id = ?, updated_at_ms = MAX(updated_at_ms + 1, ?), server_revision = ? WHERE system_sync_id = ? AND deleted_at_ms IS NULL'
+        );
+        for (const [oldSysId, newSysId] of systemRemap.entries()) {
+          const rev = bumpRev();
+          remapTaskSys.run(newSysId, now, rev, oldSysId);
+          remapLogSys.run(newSysId, now, rev, oldSysId);
+          remapSupplySys.run(newSysId, now, rev, oldSysId);
+        }
+      }
+
+      // 3. Deduplicate Household Tasks by normalized title
+      const activeTasks = this.db.prepare('SELECT * FROM household_tasks WHERE deleted_at_ms IS NULL').all();
+      const taskGroups = new Map();
+      for (const task of activeTasks) {
+        const key = norm(task.title);
+        if (!key) continue;
+        if (!taskGroups.has(key)) taskGroups.set(key, []);
+        taskGroups.get(key).push(task);
+      }
+
+      const taskRemap = new Map();
+      const softDeleteTaskStmt = this.db.prepare(
+        'UPDATE household_tasks SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+
+      for (const group of taskGroups.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => {
+          const aDone = a.last_completed_epoch_day != null ? 1 : 0;
+          const bDone = b.last_completed_epoch_day != null ? 1 : 0;
+          if (bDone !== aDone) return bDone - aDone;
+          const aHandoff = a.handoff_to ? 1 : 0;
+          const bHandoff = b.handoff_to ? 1 : 0;
+          if (bHandoff !== aHandoff) return bHandoff - aHandoff;
+          const aSeed = a.sync_id.startsWith('seed-') ? 1 : 0;
+          const bSeed = b.sync_id.startsWith('seed-') ? 1 : 0;
+          if (bSeed !== aSeed) return bSeed - aSeed;
+          return (b.updated_at_ms || 0) - (a.updated_at_ms || 0);
+        });
+        const survivor = group[0];
+        for (let i = 1; i < group.length; i += 1) {
+          const dup = group[i];
+          taskRemap.set(dup.sync_id, survivor.sync_id);
+          const delTs = Math.max(now, (dup.updated_at_ms || 0) + 1);
+          softDeleteTaskStmt.run(delTs, delTs, bumpRev(), dup.sync_id);
+          removed.tasks += 1;
+        }
+      }
+
+      // Remap completion events referencing deduplicated tasks so history stays linked
+      if (taskRemap.size > 0) {
+        const remapEventTask = this.db.prepare(
+          'UPDATE task_completion_events SET task_sync_id = ?, updated_at_ms = MAX(updated_at_ms + 1, ?), server_revision = ? WHERE task_sync_id = ? AND deleted_at_ms IS NULL'
+        );
+        for (const [oldTaskId, newTaskId] of taskRemap.entries()) {
+          remapEventTask.run(newTaskId, now, bumpRev(), oldTaskId);
+        }
+      }
+
+      // 4. Deduplicate Supply Items by normalized name (preserving any active needs_restock flag)
+      const activeSupplies = this.db.prepare('SELECT * FROM supply_items WHERE deleted_at_ms IS NULL').all();
+      const supplyGroups = new Map();
+      for (const item of activeSupplies) {
+        const key = norm(item.name);
+        if (!key) continue;
+        if (!supplyGroups.has(key)) supplyGroups.set(key, []);
+        supplyGroups.get(key).push(item);
+      }
+
+      const updateSupplySurvivorStmt = this.db.prepare(
+        'UPDATE supply_items SET needs_restock = ?, marked_low_by = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+      const softDeleteSupplyStmt = this.db.prepare(
+        'UPDATE supply_items SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+
+      for (const group of supplyGroups.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => {
+          const aSeed = a.sync_id.startsWith('seed-') ? 1 : 0;
+          const bSeed = b.sync_id.startsWith('seed-') ? 1 : 0;
+          if (bSeed !== aSeed) return bSeed - aSeed;
+          return (b.updated_at_ms || 0) - (a.updated_at_ms || 0);
+        });
+        const survivor = group[0];
+        const lowSource = group.find((g) => Boolean(g.needs_restock));
+        if (lowSource && !survivor.needs_restock) {
+          const updTs = Math.max(now, (survivor.updated_at_ms || 0) + 1);
+          updateSupplySurvivorStmt.run(1, lowSource.marked_low_by || null, updTs, bumpRev(), survivor.sync_id);
+        }
+        for (let i = 1; i < group.length; i += 1) {
+          const dup = group[i];
+          const delTs = Math.max(now, (dup.updated_at_ms || 0) + 1);
+          softDeleteSupplyStmt.run(delTs, delTs, bumpRev(), dup.sync_id);
+          removed.supplyItems += 1;
+        }
+      }
+
+      // 5. Deduplicate Toddler Helper Chores by normalized title (preserving max stars & completedToday)
+      const activeToddler = this.db.prepare('SELECT * FROM toddler_chores WHERE deleted_at_ms IS NULL').all();
+      const toddlerGroups = new Map();
+      for (const c of activeToddler) {
+        const key = norm(c.title);
+        if (!key) continue;
+        if (!toddlerGroups.has(key)) toddlerGroups.set(key, []);
+        toddlerGroups.get(key).push(c);
+      }
+
+      const updateToddlerSurvivorStmt = this.db.prepare(
+        'UPDATE toddler_chores SET stars_earned_this_week = ?, completed_today = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+      const softDeleteToddlerStmt = this.db.prepare(
+        'UPDATE toddler_chores SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+
+      for (const group of toddlerGroups.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => {
+          const aSeed = a.sync_id.startsWith('seed-') ? 1 : 0;
+          const bSeed = b.sync_id.startsWith('seed-') ? 1 : 0;
+          if (bSeed !== aSeed) return bSeed - aSeed;
+          return (b.updated_at_ms || 0) - (a.updated_at_ms || 0);
+        });
+        const survivor = group[0];
+        const maxStars = Math.max(...group.map((g) => g.stars_earned_this_week || 0));
+        const anyToday = group.some((g) => Boolean(g.completed_today)) ? 1 : 0;
+        if (maxStars !== survivor.stars_earned_this_week || anyToday !== survivor.completed_today) {
+          const updTs = Math.max(now, (survivor.updated_at_ms || 0) + 1);
+          updateToddlerSurvivorStmt.run(maxStars, anyToday, updTs, bumpRev(), survivor.sync_id);
+        }
+        for (let i = 1; i < group.length; i += 1) {
+          const dup = group[i];
+          const delTs = Math.max(now, (dup.updated_at_ms || 0) + 1);
+          softDeleteToddlerStmt.run(delTs, delTs, bumpRev(), dup.sync_id);
+          removed.toddlerChores += 1;
+        }
+      }
+
+      // 6. Deduplicate identical Service Logs (same system + summary + cost; keeps receipt-bearing/newest row)
+      const activeLogs = this.db.prepare('SELECT * FROM service_logs WHERE deleted_at_ms IS NULL').all();
+      const logGroups = new Map();
+      for (const l of activeLogs) {
+        const key = `${l.system_sync_id}|${norm(l.summary)}|${l.cost_cents}|${norm(l.notes)}`;
+        if (!logGroups.has(key)) logGroups.set(key, []);
+        logGroups.get(key).push(l);
+      }
+
+      const softDeleteLogStmt = this.db.prepare(
+        'UPDATE service_logs SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?'
+      );
+
+      for (const group of logGroups.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => {
+          const aPhoto = a.receipt_photo_base64 ? 1 : 0;
+          const bPhoto = b.receipt_photo_base64 ? 1 : 0;
+          if (bPhoto !== aPhoto) return bPhoto - aPhoto;
+          const aSeed = a.sync_id.startsWith('seed-') ? 1 : 0;
+          const bSeed = b.sync_id.startsWith('seed-') ? 1 : 0;
+          if (bSeed !== aSeed) return bSeed - aSeed;
+          return (b.updated_at_ms || 0) - (a.updated_at_ms || 0);
+        });
+        for (let i = 1; i < group.length; i += 1) {
+          const dup = group[i];
+          const delTs = Math.max(now, (dup.updated_at_ms || 0) + 1);
+          softDeleteLogStmt.run(delTs, delTs, bumpRev(), dup.sync_id);
+          removed.serviceLogs += 1;
+        }
+      }
+
+      removed.total =
+        removed.systems +
+        removed.tasks +
+        removed.supplyItems +
+        removed.toddlerChores +
+        removed.serviceLogs;
+
+      this.logAudit(
+        'catalog_deduplicated',
+        actor,
+        null,
+        removed.total > 0
+          ? `Deduplicated catalog: removed ${removed.tasks} task(s), ${removed.systems} system(s), ${removed.supplyItems} supply(s), ${removed.toddlerChores} helper chore(s), ${removed.serviceLogs} log(s)`
+          : 'Ran deduplication check: zero duplicates found'
+      );
+
+      this.db.exec('COMMIT;');
+      return {
+        removed,
+        serverRevision: this.getServerRevision(),
+        catalogEpoch: this.getCatalogEpoch()
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  /**
+   * Resets all catalog tables back to the clean deterministic master catalog while
+   * strictly preserving Family Users, Secret Keys, Admin Password, and Household Settings.
+   * Increments catalog_epoch so all connected phones automatically replace local data cleanly.
+   */
+  resetCatalogToMaster(actor = 'admin') {
+    const catalog = buildMasterCatalog();
+    const now = Date.now();
+
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec(`
+        DELETE FROM task_completion_events;
+        DELETE FROM service_logs;
+        DELETE FROM supply_items;
+        DELETE FROM toddler_chores;
+        DELETE FROM household_tasks;
+        DELETE FROM home_systems;
+      `);
+
+      const rev = this.nextRevision();
+      const epoch = this.bumpCatalogEpoch();
+      this._insertMasterCatalogRows(catalog, now, rev);
+      this.setMeta('catalog_seeded_v1', 'true');
+
+      this.logAudit(
+        'catalog_reset',
+        actor,
+        null,
+        `Full catalog reset to clean master list (epoch ${epoch}: ${catalog.systems.length} systems, ${catalog.tasks.length} tasks, ${catalog.supplyItems.length} supplies). Users & keys preserved.`
+      );
+
+      this.db.exec('COMMIT;');
+      return {
+        seeded: {
+          systems: catalog.systems.length,
+          tasks: catalog.tasks.length,
+          supplyItems: catalog.supplyItems.length,
+          toddlerChores: catalog.toddlerChores.length,
+          serviceLogs: catalog.serviceLogs.length
+        },
+        serverRevision: this.getServerRevision(),
+        catalogEpoch: epoch
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
   }
 }

@@ -25,6 +25,16 @@ function normalizeFloor(raw, fallback = 'WHOLE_HOME') {
   return VALID_FLOORS.has(val) ? val : fallback;
 }
 
+function normalizeMicroSteps(raw) {
+  if (raw == null) return '';
+  return String(raw)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1200);
+}
+
 export class HearthsteadStore {
   constructor(dbPath) {
     if (dbPath !== ':memory:') {
@@ -105,6 +115,8 @@ export class HearthsteadStore {
         alternates_partners INTEGER NOT NULL DEFAULT 0,
         is_temporary INTEGER NOT NULL DEFAULT 0,
         house_floor TEXT NOT NULL DEFAULT 'WHOLE_HOME',
+        is_survival_essential INTEGER NOT NULL DEFAULT 0,
+        micro_steps TEXT NOT NULL DEFAULT '',
         updated_at_ms INTEGER NOT NULL,
         deleted_at_ms INTEGER,
         server_revision INTEGER NOT NULL
@@ -178,6 +190,12 @@ export class HearthsteadStore {
     }
     if (!taskCols.some((c) => c.name === 'house_floor')) {
       this.db.exec("ALTER TABLE household_tasks ADD COLUMN house_floor TEXT NOT NULL DEFAULT 'WHOLE_HOME';");
+    }
+    if (!taskCols.some((c) => c.name === 'is_survival_essential')) {
+      this.db.exec('ALTER TABLE household_tasks ADD COLUMN is_survival_essential INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!taskCols.some((c) => c.name === 'micro_steps')) {
+      this.db.exec("ALTER TABLE household_tasks ADD COLUMN micro_steps TEXT NOT NULL DEFAULT '';");
     }
     const systemCols = this.db.prepare('PRAGMA table_info(home_systems)').all();
     if (!systemCols.some((c) => c.name === 'house_floor')) {
@@ -563,8 +581,8 @@ export class HearthsteadStore {
             (sync_id, title, description, category, season, system_sync_id, assignee, effort_points,
              cadence_days, next_due_epoch_day, last_completed_epoch_day, aurora_tip,
              is_seasonal_done_this_cycle, is_quiet_after_bedtime, alternates_partners,
-             is_temporary, house_floor, updated_at_ms, deleted_at_ms, server_revision)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             is_temporary, house_floor, is_survival_essential, micro_steps, updated_at_ms, deleted_at_ms, server_revision)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(sync_id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -582,6 +600,8 @@ export class HearthsteadStore {
             alternates_partners = excluded.alternates_partners,
             is_temporary = excluded.is_temporary,
             house_floor = excluded.house_floor,
+            is_survival_essential = excluded.is_survival_essential,
+            micro_steps = excluded.micro_steps,
             updated_at_ms = excluded.updated_at_ms,
             deleted_at_ms = excluded.deleted_at_ms,
             server_revision = excluded.server_revision
@@ -610,6 +630,8 @@ export class HearthsteadStore {
               item.alternatesPartners ? 1 : 0,
               item.isTemporary ? 1 : 0,
               normalizeFloor(item.houseFloor),
+              item.isSurvivalEssential ? 1 : 0,
+              normalizeMicroSteps(item.microSteps),
               incomingTs,
               item.deletedAtMs ? Number(item.deletedAtMs) : null,
               bumpRev()
@@ -809,6 +831,8 @@ export class HearthsteadStore {
         alternatesPartners: Boolean(r.alternates_partners),
         isTemporary: Boolean(r.is_temporary),
         houseFloor: r.house_floor || 'WHOLE_HOME',
+        isSurvivalEssential: Boolean(r.is_survival_essential),
+        microSteps: r.micro_steps || '',
         updatedAtMs: r.updated_at_ms,
         deletedAtMs: r.deleted_at_ms
       }));
@@ -952,6 +976,8 @@ export class HearthsteadStore {
       alternatesPartners: Boolean(r.alternates_partners),
       isTemporary: Boolean(r.is_temporary),
       houseFloor: r.house_floor || 'WHOLE_HOME',
+      isSurvivalEssential: Boolean(r.is_survival_essential),
+      microSteps: r.micro_steps || '',
       updatedAtMs: r.updated_at_ms,
       deletedAtMs: r.deleted_at_ms
     };
@@ -1053,7 +1079,13 @@ export class HearthsteadStore {
       isTemporary: input.isTemporary !== undefined
         ? (input.isTemporary ? 1 : 0)
         : (existing?.is_temporary ?? 0),
-      houseFloor: normalizeFloor(input.houseFloor ?? existing?.house_floor, 'WHOLE_HOME')
+      houseFloor: normalizeFloor(input.houseFloor ?? existing?.house_floor, 'WHOLE_HOME'),
+      isSurvivalEssential: input.isSurvivalEssential !== undefined
+        ? (input.isSurvivalEssential ? 1 : 0)
+        : (existing?.is_survival_essential ?? 0),
+      microSteps: input.microSteps !== undefined
+        ? normalizeMicroSteps(input.microSteps)
+        : (existing?.micro_steps ?? '')
     };
   }
 
@@ -1069,8 +1101,8 @@ export class HearthsteadStore {
           (sync_id, title, description, category, season, system_sync_id, assignee, effort_points,
            cadence_days, next_due_epoch_day, last_completed_epoch_day, aurora_tip,
            is_seasonal_done_this_cycle, is_quiet_after_bedtime, alternates_partners,
-           is_temporary, house_floor, updated_at_ms, deleted_at_ms, server_revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+           is_temporary, house_floor, is_survival_essential, micro_steps, updated_at_ms, deleted_at_ms, server_revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
       )
       .run(
         syncId,
@@ -1089,6 +1121,8 @@ export class HearthsteadStore {
         clean.alternatesPartners,
         clean.isTemporary,
         clean.houseFloor,
+        clean.isSurvivalEssential,
+        clean.microSteps,
         now,
         rev
       );
@@ -1114,7 +1148,8 @@ export class HearthsteadStore {
          SET title = ?, description = ?, category = ?, season = ?, system_sync_id = ?,
              assignee = ?, effort_points = ?, cadence_days = ?, next_due_epoch_day = ?,
              aurora_tip = ?, is_seasonal_done_this_cycle = ?, is_quiet_after_bedtime = ?,
-             alternates_partners = ?, is_temporary = ?, house_floor = ?, updated_at_ms = ?, server_revision = ?
+             alternates_partners = ?, is_temporary = ?, house_floor = ?,
+             is_survival_essential = ?, micro_steps = ?, updated_at_ms = ?, server_revision = ?
          WHERE sync_id = ?`
       )
       .run(
@@ -1133,6 +1168,8 @@ export class HearthsteadStore {
         clean.alternatesPartners,
         clean.isTemporary,
         clean.houseFloor,
+        clean.isSurvivalEssential,
+        clean.microSteps,
         now,
         rev,
         syncId

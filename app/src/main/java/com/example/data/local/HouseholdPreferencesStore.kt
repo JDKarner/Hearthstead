@@ -46,6 +46,7 @@ class HouseholdPreferencesStore(private val context: Context) {
         val CHORE_DIVISION_PACK_APPLIED = booleanPreferencesKey("chore_division_pack_applied")
         val EXPANDED_CATALOG_PACK_APPLIED = booleanPreferencesKey("expanded_catalog_pack_applied")
         val HOUSE_LAYOUT_PACK_APPLIED = booleanPreferencesKey("house_layout_pack_applied")
+        val ADHD_HOUSEHOLD_PACK_APPLIED = booleanPreferencesKey("adhd_household_pack_applied")
     }
 
     val preferencesFlow: Flow<HouseholdPreferences> = context.householdDataStore.data.map { prefs ->
@@ -224,6 +225,16 @@ class HouseholdPreferencesStore(private val context: Context) {
     suspend fun markHouseLayoutPackApplied() {
         context.householdDataStore.edit { prefs ->
             prefs[Keys.HOUSE_LAYOUT_PACK_APPLIED] = true
+        }
+    }
+
+    suspend fun isAdhdHouseholdPackApplied(): Boolean {
+        return context.householdDataStore.data.first()[Keys.ADHD_HOUSEHOLD_PACK_APPLIED] ?: false
+    }
+
+    suspend fun markAdhdHouseholdPackApplied() {
+        context.householdDataStore.edit { prefs ->
+            prefs[Keys.ADHD_HOUSEHOLD_PACK_APPLIED] = true
         }
     }
 }

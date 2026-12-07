@@ -78,6 +78,10 @@ class HomeLedgerRepository(
             AuroraHomeSeeder.applyHouseLayoutPackIfNeeded(database)
             preferencesStore.markHouseLayoutPackApplied()
         }
+        if (!preferencesStore.isAdhdHouseholdPackApplied()) {
+            AuroraHomeSeeder.applyAdhdHouseholdPackIfNeeded(database)
+            preferencesStore.markAdhdHouseholdPackApplied()
+        }
     }
 
     suspend fun verifyAndConnectServer(serverUrl: String, apiKey: String): Result<String> =
@@ -226,6 +230,40 @@ class HomeLedgerRepository(
         taskDao.updateAssignee(taskId, newAssignee, System.currentTimeMillis())
     }
 
+    suspend fun snoozeTaskToTomorrow(
+        taskId: Long,
+        todayEpochDay: Long = DateUtils.todayEpochDay()
+    ) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        taskDao.updateTask(
+            task.copy(
+                nextDueEpochDay = todayEpochDay + 1L,
+                updatedAtMs = System.currentTimeMillis(),
+                needsSync = true
+            )
+        )
+    }
+
+    suspend fun snoozeTasksToTomorrow(
+        taskIds: List<Long>,
+        todayEpochDay: Long = DateUtils.todayEpochDay()
+    ): Int {
+        val nowMs = System.currentTimeMillis()
+        var count = 0
+        for (id in taskIds) {
+            val task = taskDao.getTaskById(id) ?: continue
+            taskDao.updateTask(
+                task.copy(
+                    nextDueEpochDay = todayEpochDay + 1L,
+                    updatedAtMs = nowMs,
+                    needsSync = true
+                )
+            )
+            count++
+        }
+        return count
+    }
+
     suspend fun addTask(
         title: String,
         description: String,
@@ -240,8 +278,14 @@ class HomeLedgerRepository(
         alternatesPartners: Boolean = false,
         isTemporary: Boolean = false,
         houseFloor: HouseFloor = HouseFloor.WHOLE_HOME,
+        isSurvivalEssential: Boolean = false,
+        microSteps: String = "",
         todayEpochDay: Long = DateUtils.todayEpochDay()
     ): Long {
+        val cleanedMicroSteps = microSteps.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
         return taskDao.insertTask(
             HouseholdTaskEntity(
                 title = title.trim(),
@@ -258,6 +302,8 @@ class HomeLedgerRepository(
                 alternatesPartners = if (isTemporary) false else alternatesPartners,
                 isTemporary = isTemporary,
                 houseFloor = houseFloor,
+                isSurvivalEssential = isSurvivalEssential,
+                microSteps = cleanedMicroSteps,
                 updatedAtMs = System.currentTimeMillis(),
                 needsSync = true
             )

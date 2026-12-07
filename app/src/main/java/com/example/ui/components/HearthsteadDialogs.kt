@@ -77,7 +77,9 @@ fun AddTaskDialog(
         isQuietAfterBedtime: Boolean,
         alternatesPartners: Boolean,
         isTemporary: Boolean,
-        houseFloor: HouseFloor
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
     ) -> Unit
 ) {
     val forceTempMode = preferences.isServerConnected
@@ -94,6 +96,8 @@ fun AddTaskDialog(
     var isQuietAfterBedtime by remember { mutableStateOf(preferences.effectiveRole == PartnerRole.PARTNER_2) }
     var alternatesPartners by remember { mutableStateOf(false) }
     var isTemporary by remember(forceTempMode) { mutableStateOf(forceTempMode) }
+    var isSurvivalEssential by remember { mutableStateOf(false) }
+    var microSteps by remember { mutableStateOf("") }
     var showError by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -271,6 +275,29 @@ fun AddTaskDialog(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Low-Battery Survival Essential",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Stays visible during Low-Battery Day mode",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isSurvivalEssential,
+                        onCheckedChange = { isSurvivalEssential = it },
+                        modifier = Modifier.testTag("add_task_survival_switch")
+                    )
+                }
+
                 if (!forceTempMode) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -344,6 +371,17 @@ fun AddTaskDialog(
                 }
 
                 OutlinedTextField(
+                    value = microSteps,
+                    onValueChange = { microSteps = it },
+                    label = { Text("Micro-Step Checklist (optional, 1 per line)") },
+                    placeholder = { Text("Grab basket\nSweep flat surfaces\nReturn obvious items") },
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_task_micro_steps_input")
+                )
+
+                OutlinedTextField(
                     value = auroraTip,
                     onValueChange = { auroraTip = it },
                     label = { Text("Homeowner tip or reminder (optional)") },
@@ -372,7 +410,9 @@ fun AddTaskDialog(
                             isQuietAfterBedtime,
                             if (isTemporary) false else alternatesPartners,
                             isTemporary,
-                            houseFloor
+                            houseFloor,
+                            isSurvivalEssential,
+                            microSteps
                         )
                     }
                 },

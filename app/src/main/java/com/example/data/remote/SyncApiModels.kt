@@ -73,6 +73,8 @@ data class RemoteHouseholdTask(
     val alternatesPartners: Boolean,
     val isTemporary: Boolean = false,
     val houseFloor: String = "WHOLE_HOME",
+    val isSurvivalEssential: Boolean = false,
+    val microSteps: String = "",
     val updatedAtMs: Long,
     val deletedAtMs: Long? = null
 )

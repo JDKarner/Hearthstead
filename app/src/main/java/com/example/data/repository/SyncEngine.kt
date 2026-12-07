@@ -235,6 +235,8 @@ class SyncEngine(
                             alternatesPartners = it.alternatesPartners,
                             isTemporary = it.isTemporary,
                             houseFloor = it.houseFloor.name,
+                            isSurvivalEssential = it.isSurvivalEssential,
+                            microSteps = it.microSteps,
                             updatedAtMs = it.updatedAtMs,
                             deletedAtMs = it.deletedAtMs
                         )
@@ -451,6 +453,8 @@ class SyncEngine(
                         alternatesPartners = remote.alternatesPartners,
                         isTemporary = remote.isTemporary,
                         houseFloor = parsedFloor,
+                        isSurvivalEssential = remote.isSurvivalEssential,
+                        microSteps = remote.microSteps,
                         syncId = remote.syncId,
                         updatedAtMs = remote.updatedAtMs,
                         deletedAtMs = remote.deletedAtMs,
@@ -476,6 +480,8 @@ class SyncEngine(
                         alternatesPartners = remote.alternatesPartners,
                         isTemporary = remote.isTemporary,
                         houseFloor = parsedFloor,
+                        isSurvivalEssential = remote.isSurvivalEssential,
+                        microSteps = remote.microSteps,
                         updatedAtMs = remote.updatedAtMs,
                         deletedAtMs = remote.deletedAtMs,
                         needsSync = false

@@ -54,11 +54,16 @@ data class HouseholdTaskEntity(
     val alternatesPartners: Boolean = false,
     val isTemporary: Boolean = false,
     val houseFloor: HouseFloor = HouseFloor.WHOLE_HOME,
+    val isSurvivalEssential: Boolean = false,
+    val microSteps: String = "",
     val syncId: String = UUID.randomUUID().toString(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val deletedAtMs: Long? = null,
     val needsSync: Boolean = true
-)
+) {
+    fun parsedMicroSteps(): List<String> =
+        microSteps.lines().map { it.trim() }.filter { it.isNotEmpty() }
+}
 
 @Entity(
     tableName = "service_logs",

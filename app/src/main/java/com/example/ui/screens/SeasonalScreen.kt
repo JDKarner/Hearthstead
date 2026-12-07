@@ -83,7 +83,9 @@ fun SeasonalScreen(
         isQuietAfterBedtime: Boolean,
         alternatesPartners: Boolean,
         isTemporary: Boolean,
-        houseFloor: HouseFloor
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
     ) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
@@ -285,8 +287,8 @@ fun SeasonalScreen(
             initialCategory = TaskCategory.SEASONAL_AURORA,
             initialSeason = selectedSeason,
             onDismiss = { showAddDialog = false },
-            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor ->
-                onAddSeasonalTask(title, desc, cat, season ?: selectedSeason, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor)
+            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor, isSurvival, steps ->
+                onAddSeasonalTask(title, desc, cat, season ?: selectedSeason, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor, isSurvival, steps)
                 showAddDialog = false
             }
         )

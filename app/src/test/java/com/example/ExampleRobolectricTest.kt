@@ -532,4 +532,203 @@ class ExampleRobolectricTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `adhd household pack splits 5 big chores, adds 5 blind-spot chores, and backfills survival flags and micro-steps idempotently`() = runTest {
+        val today = 20_000L
+        AuroraHomeSeeder.seedIfEmpty(db, today)
+        AuroraHomeSeeder.applyMissionViejoPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyQuietPartner2PackIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyRoutineIfNeeded(db, today)
+        AuroraHomeSeeder.applyJoshuaCadyChoreDivisionIfNeeded(db, today)
+        AuroraHomeSeeder.applyExpandedCatalogPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyHouseLayoutPackIfNeeded(db, today)
+
+        // Apply twice to prove idempotency
+        AuroraHomeSeeder.applyAdhdHouseholdPackIfNeeded(db, today)
+        AuroraHomeSeeder.applyAdhdHouseholdPackIfNeeded(db, today)
+
+        val tasks = db.householdTaskDao().getAllTasksOnce()
+        val titles = tasks.map { it.title }
+
+        // Old 5 bundled chores are soft-deleted and absent from active catalog
+        val retiredTitles = listOf(
+            "Vacuum & mop high-traffic floors",
+            "Sub-Main desks, craft room tidy & standing shower scrub",
+            "Main Floor open coat closet, entryway & play-kitchen reset",
+            "Clean server/PC dust filters, test UPS & check 3D printer safety",
+            "Weekly meal plan & grocery run"
+        )
+        retiredTitles.forEach { retired ->
+            assertFalse("Expected bundled task to be retired: $retired", titles.contains(retired))
+        }
+
+        // All 10 focused split replacement tasks exist exactly once
+        val splitTitles = listOf(
+            "Vacuum Main & Sub-Main floors",
+            "Quick mop kitchen, dining & entryway",
+            "Sub-Main computer desks wipe & clear",
+            "Sub-Main standing shower glass & drain scrub",
+            "Open front coat closet & shoe rack edit",
+            "Play-kitchen & toy box 5-min reset",
+            "Clean server & Sub-Main desktop PC dust filters",
+            "Test UPS battery & check 3D printer filter/smoke alarm",
+            "Pick 5 easy dinners & build grocery list",
+            "Weekly grocery pickup or store run"
+        )
+        splitTitles.forEach { title ->
+            assertEquals("Expected split task once: $title", 1, tasks.count { it.title == title })
+        }
+
+        // Both server/3D printer split tasks stay linked to the server room system
+        val serverSystem = db.homeSystemDao().getAllSystemsOnce().first { it.name == "Home Server Rack & 3D Printer Room" }
+        assertEquals(serverSystem.id, tasks.first { it.title == "Clean server & Sub-Main desktop PC dust filters" }.systemId)
+        assertEquals(serverSystem.id, tasks.first { it.title == "Test UPS battery & check 3D printer filter/smoke alarm" }.systemId)
+
+        // All 5 new ADHD blind-spot chores exist exactly once (and no wet laundry rescue)
+        val newAdhdTitles = listOf(
+            "Doom pile & flat-surface basket sweep",
+            "Cup, water bottle & car trash roundup",
+            "Evening launchpad reset (keys, bags, shoes)",
+            "Med refills, supply stock & subscription audit",
+            "Craft room & 3D printer unfinished project reset"
+        )
+        newAdhdTitles.forEach { title ->
+            assertEquals("Expected ADHD chore once: $title", 1, tasks.count { it.title == title })
+        }
+        assertTrue(tasks.none { it.title.contains("wet laundry", ignoreCase = true) })
+
+        // Verify survival essential tagging and micro-steps backfill
+        val launchpad = tasks.first { it.title == "Evening launchpad reset (keys, bags, shoes)" }
+        assertTrue(launchpad.isSurvivalEssential)
+        assertTrue(launchpad.parsedMicroSteps().size >= 3)
+
+        val medsAudit = tasks.first { it.title == "Med refills, supply stock & subscription audit" }
+        assertTrue(medsAudit.isSurvivalEssential)
+        assertEquals(28, medsAudit.cadenceDays)
+        assertTrue(medsAudit.parsedMicroSteps().size >= 3)
+
+        val emptyLitter = tasks.first { it.title == "Empty automatic litterbox drawer & top off litter" }
+        assertTrue(emptyLitter.isSurvivalEssential)
+
+        val deepCleanLitter = tasks.first { it.title == "Deep-clean automatic litterbox globe, sensors & carbon filter" }
+        assertTrue(deepCleanLitter.parsedMicroSteps().size >= 3)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `focus mode, pick for me, low-battery day, and push to tomorrow work cleanly in viewModel`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val viewModelStore = ViewModelStore()
+        try {
+            val today = DateUtils.todayEpochDay()
+            repository.addTask(
+                title = "Overdue survival essential",
+                description = "",
+                category = TaskCategory.DAILY_CHORE,
+                season = null,
+                systemId = null,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 1,
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.MAIN_FLOOR,
+                isSurvivalEssential = true,
+                microSteps = "Step 1\nStep 2",
+                todayEpochDay = today - 2L
+            )
+            repository.addTask(
+                title = "Overdue optional wipe",
+                description = "",
+                category = TaskCategory.WEEKLY_CHORE,
+                season = null,
+                systemId = null,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 7,
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.SUB_MAIN,
+                isSurvivalEssential = false,
+                microSteps = "Grab cloth\nWipe surface",
+                todayEpochDay = today - 1L
+            )
+            repository.addTask(
+                title = "Due today non-essential reset",
+                description = "",
+                category = TaskCategory.WEEKLY_CHORE,
+                season = null,
+                systemId = null,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 2,
+                cadenceDays = 7,
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.MAIN_FLOOR,
+                isSurvivalEssential = false,
+                todayEpochDay = today
+            )
+
+            val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return HomeLedgerViewModel(repository, eveningQuietProvider = { false }) as T
+                }
+            }
+            val vm = ViewModelProvider(viewModelStore, factory)[HomeLedgerViewModel::class.java]
+
+            val loaded = vm.uiState.first {
+                !it.isLoading && it.allTasks.any { t -> t.title == "Overdue survival essential" }
+            }
+            assertTrue(loaded.overdueCount >= 2)
+            assertFalse(loaded.focusModeEnabled)
+            assertFalse(loaded.lowBatteryModeEnabled)
+
+            // Low-Battery Day filters down to survival essentials only
+            vm.toggleLowBatteryMode()
+            val lowBatteryState = vm.uiState.first { it.lowBatteryModeEnabled }
+            assertTrue(lowBatteryState.todayTasks.isNotEmpty())
+            assertTrue(lowBatteryState.todayTasks.all { it.isSurvivalEssential })
+            assertTrue(lowBatteryState.todayTasks.none { it.title == "Overdue optional wipe" })
+            vm.toggleLowBatteryMode()
+            vm.uiState.first { !it.lowBatteryModeEnabled }
+
+            // Focus Mode caps visible items to 1 spotlight + up to 2 up-next tasks, with Pick For Me shuffle
+            vm.toggleFocusMode()
+            val focusState = vm.uiState.first { it.focusModeEnabled && it.spotlightTask != null }
+            val firstSpotlightId = focusState.spotlightTask!!.id
+            assertTrue(focusState.todayTasks.size <= 2)
+            assertTrue(focusState.todayTasks.none { it.id == firstSpotlightId })
+
+            vm.pickRandomFocusTask()
+            val shuffledState = vm.uiState.first {
+                val spot = it.spotlightTask
+                it.focusModeEnabled && spot != null && spot.id != firstSpotlightId
+            }
+            assertNotNull(shuffledState.spotlightTask)
+            assertTrue(shuffledState.spotlightTask!!.id != firstSpotlightId)
+
+            vm.toggleFocusMode()
+            vm.uiState.first { !it.focusModeEnabled }
+
+            // Single-task Push to Tomorrow moves nextDueEpochDay to tomorrow
+            val optionalTask = db.householdTaskDao().getAllTasksOnce().first { it.title == "Overdue optional wipe" }
+            vm.snoozeTaskToTomorrow(optionalTask)
+            val afterSingleSnoozeState = vm.uiState.first { state ->
+                state.allTasks.firstOrNull { it.id == optionalTask.id }?.nextDueEpochDay == today + 1L
+            }
+            assertEquals(today + 1L, afterSingleSnoozeState.allTasks.first { it.id == optionalTask.id }.nextDueEpochDay)
+            assertNotNull(vm.statusMessage.value)
+
+            // Bulk Push to Tomorrow clears all remaining overdue tasks cleanly
+            vm.snoozeAllOverdueToTomorrow()
+            val afterBulkSnooze = vm.uiState.first { it.overdueCount == 0 }
+            assertEquals(0, afterBulkSnooze.overdueCount)
+            val survivalAfterSnooze = db.householdTaskDao().getAllTasksOnce().first { it.title == "Overdue survival essential" }
+            assertEquals(today + 1L, survivalAfterSnooze.nextDueEpochDay)
+        } finally {
+            viewModelStore.clear()
+            Dispatchers.resetMain()
+        }
+    }
 }
+

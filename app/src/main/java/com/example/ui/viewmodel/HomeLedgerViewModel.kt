@@ -51,6 +51,10 @@ data class HearthsteadUiState(
     val isEveningQuietHours: Boolean = false,
     val eveningQuietBypassed: Boolean = false,
     val hiddenByEveningQuietCount: Int = 0,
+    val focusModeEnabled: Boolean = false,
+    val lowBatteryModeEnabled: Boolean = false,
+    val spotlightTask: HouseholdTaskEntity? = null,
+    val totalMatchingBeforeFocusCount: Int = 0,
     val allTasks: List<HouseholdTaskEntity> = emptyList(),
     val todayTasks: List<HouseholdTaskEntity> = emptyList(),
     val overdueCount: Int = 0,
@@ -89,8 +93,14 @@ class HomeLedgerViewModel(
     private val _selectedSeason = MutableStateFlow(DateUtils.currentColoradoSeason())
     private val _isEveningQuietHours = MutableStateFlow(eveningQuietProvider())
     private val _eveningQuietBypassed = MutableStateFlow(false)
+    private val _focusModeEnabled = MutableStateFlow(false)
+    private val _lowBatteryModeEnabled = MutableStateFlow(false)
+    private val _spotlightTaskId = MutableStateFlow<Long?>(null)
     private val _undoPrompt = MutableStateFlow<UndoPrompt?>(null)
     val undoPrompt: StateFlow<UndoPrompt?> = _undoPrompt.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     private val _isRefreshing = MutableStateFlow(false)
     private val _serverConnectFeedback = MutableStateFlow<String?>(null)
@@ -141,18 +151,34 @@ class HomeLedgerViewModel(
         FilterMetaBundle(filter, floor, season, quietHours, bypassed)
     }
 
+    private data class AdhdModeBundle(
+        val focusModeEnabled: Boolean,
+        val lowBatteryModeEnabled: Boolean,
+        val spotlightTaskId: Long?
+    )
+
+    private val adhdModeFlow = combine(
+        _focusModeEnabled,
+        _lowBatteryModeEnabled,
+        _spotlightTaskId
+    ) { focus, lowBattery, spotlightId ->
+        AdhdModeBundle(focus, lowBattery, spotlightId)
+    }
+
     private data class SyncMetaBundle(
         val filterMeta: FilterMetaBundle,
+        val adhdMode: AdhdModeBundle,
         val syncStatus: SyncUiStatus,
         val isRefreshing: Boolean
     )
 
     private val syncMetaFlow = combine(
         filterMetaFlow,
+        adhdModeFlow,
         repository.syncStatusFlow,
         _isRefreshing
-    ) { filterMeta, status, refreshing ->
-        SyncMetaBundle(filterMeta, status, refreshing)
+    ) { filterMeta, adhdMode, status, refreshing ->
+        SyncMetaBundle(filterMeta, adhdMode, status, refreshing)
     }
 
     val uiState: StateFlow<HearthsteadUiState> = combine(
@@ -163,6 +189,7 @@ class HomeLedgerViewModel(
         val activeRole = prefs.effectiveRole
         val currentSeason = DateUtils.currentColoradoSeason()
         val fMeta = meta.filterMeta
+        val adhd = meta.adhdMode
 
         // Today dashboard shows everyday chores + system maintenance + overdue/current-season urgent items
         val dashboardCandidates = bundle.tasks.filter { task ->
@@ -186,19 +213,41 @@ class HomeLedgerViewModel(
             roleFiltered
         }
 
+        // Low-Battery Day mode trims the list down to bare-minimum survival essentials
+        val lowBatteryFiltered = if (adhd.lowBatteryModeEnabled) {
+            floorFiltered.filter { it.isSurvivalEssential }
+        } else {
+            floorFiltered
+        }
+
         // After 7:00 PM, hide loud tasks and Top Floor tasks unless the parent taps "Show All"
         val isQuietSafeForEvening: (HouseholdTaskEntity) -> Boolean = { task ->
             task.isQuietAfterBedtime && task.houseFloor != HouseFloor.TOP_FLOOR
         }
         val hiddenByEveningQuiet = if (fMeta.isEveningQuietHours) {
-            floorFiltered.count { !isQuietSafeForEvening(it) }
+            lowBatteryFiltered.count { !isQuietSafeForEvening(it) }
         } else {
             0
         }
-        val finalTodayTasks = if (fMeta.isEveningQuietHours && !fMeta.eveningQuietBypassed) {
-            floorFiltered.filter(isQuietSafeForEvening)
+        val eligibleTasks = if (fMeta.isEveningQuietHours && !fMeta.eveningQuietBypassed) {
+            lowBatteryFiltered.filter(isQuietSafeForEvening)
         } else {
-            floorFiltered
+            lowBatteryFiltered
+        }
+
+        val resolvedSpotlight = if (adhd.focusModeEnabled && eligibleTasks.isNotEmpty()) {
+            eligibleTasks.firstOrNull { it.id == adhd.spotlightTaskId }
+                ?: eligibleTasks.firstOrNull { it.nextDueEpochDay <= todayEpochDay && it.effortPoints <= 2 }
+                ?: eligibleTasks.first()
+        } else {
+            null
+        }
+
+        // Focus Mode shows the 1 spotlight task plus up to 2 ready quick-preview tasks (max 3 total)
+        val finalTodayTasks = if (adhd.focusModeEnabled && resolvedSpotlight != null) {
+            eligibleTasks.filter { it.id != resolvedSpotlight.id }.take(2)
+        } else {
+            eligibleTasks
         }
 
         val overdue = dashboardCandidates.count { it.nextDueEpochDay < todayEpochDay }
@@ -220,6 +269,10 @@ class HomeLedgerViewModel(
             isEveningQuietHours = fMeta.isEveningQuietHours,
             eveningQuietBypassed = fMeta.eveningQuietBypassed,
             hiddenByEveningQuietCount = hiddenByEveningQuiet,
+            focusModeEnabled = adhd.focusModeEnabled,
+            lowBatteryModeEnabled = adhd.lowBatteryModeEnabled,
+            spotlightTask = resolvedSpotlight,
+            totalMatchingBeforeFocusCount = eligibleTasks.size,
             allTasks = bundle.tasks,
             todayTasks = finalTodayTasks,
             overdueCount = overdue,
@@ -322,6 +375,92 @@ class HomeLedgerViewModel(
         _eveningQuietBypassed.value = !_eveningQuietBypassed.value
     }
 
+    fun toggleFocusMode() {
+        val enabling = !_focusModeEnabled.value
+        _focusModeEnabled.value = enabling
+        if (!enabling) {
+            _spotlightTaskId.value = null
+        }
+    }
+
+    fun toggleLowBatteryMode() {
+        _lowBatteryModeEnabled.value = !_lowBatteryModeEnabled.value
+    }
+
+    fun pickRandomFocusTask() {
+        val state = uiState.value
+        val activeRole = state.preferences.effectiveRole
+        val currentSeason = DateUtils.currentColoradoSeason()
+
+        val candidates = state.allTasks.filter { task ->
+            task.category != TaskCategory.SEASONAL_AURORA ||
+                (task.season == currentSeason && !task.isSeasonalDoneThisCycle && task.nextDueEpochDay <= todayEpochDay + 7L)
+        }.let { list ->
+            when (state.selectedFilter) {
+                TaskFilter.ALL -> list
+                TaskFilter.MINE -> list.filter { it.assignee == activeRole }
+                TaskFilter.QUIET -> list.filter { it.isQuietAfterBedtime && it.houseFloor != HouseFloor.TOP_FLOOR }
+                TaskFilter.UNASSIGNED -> list.filter { it.assignee == PartnerRole.UNASSIGNED }
+                TaskFilter.OVERDUE -> list.filter { it.nextDueEpochDay <= todayEpochDay }
+            }
+        }.let { list ->
+            if (state.selectedFloor != null) list.filter { it.houseFloor == state.selectedFloor } else list
+        }.let { list ->
+            if (state.lowBatteryModeEnabled) list.filter { it.isSurvivalEssential } else list
+        }.let { list ->
+            if (state.isEveningQuietHours && !state.eveningQuietBypassed) {
+                list.filter { it.isQuietAfterBedtime && it.houseFloor != HouseFloor.TOP_FLOOR }
+            } else {
+                list
+            }
+        }
+
+        if (candidates.isEmpty()) return
+        _focusModeEnabled.value = true
+
+        val currentSpotlightId = state.spotlightTask?.id ?: _spotlightTaskId.value
+        val nonRepeating = candidates.filter { it.id != currentSpotlightId }
+        val pool = if (nonRepeating.isNotEmpty()) nonRepeating else candidates
+        val quickWinPool = pool.filter { it.effortPoints <= 2 }
+        val chosen = (if (quickWinPool.isNotEmpty()) quickWinPool else pool).random()
+        _spotlightTaskId.value = chosen.id
+    }
+
+    fun snoozeTaskToTomorrow(task: HouseholdTaskEntity) {
+        viewModelScope.launch {
+            repository.snoozeTaskToTomorrow(task.id, todayEpochDay)
+            if (_spotlightTaskId.value == task.id) {
+                _spotlightTaskId.value = null
+            }
+            _statusMessage.value = "Pushed \"${task.title}\" to tomorrow"
+            triggerDebouncedSync()
+        }
+    }
+
+    fun snoozeAllOverdueToTomorrow() {
+        val state = uiState.value
+        val currentSeason = DateUtils.currentColoradoSeason()
+        val overdueIds = state.allTasks.filter { task ->
+            val onDashboard = task.category != TaskCategory.SEASONAL_AURORA ||
+                (task.season == currentSeason && !task.isSeasonalDoneThisCycle && task.nextDueEpochDay <= todayEpochDay + 7L)
+            onDashboard && task.nextDueEpochDay < todayEpochDay
+        }.map { it.id }
+
+        if (overdueIds.isEmpty()) return
+        viewModelScope.launch {
+            val count = repository.snoozeTasksToTomorrow(overdueIds, todayEpochDay)
+            if (_spotlightTaskId.value in overdueIds) {
+                _spotlightTaskId.value = null
+            }
+            _statusMessage.value = "Pushed $count overdue task${if (count == 1) "" else "s"} to tomorrow"
+            triggerDebouncedSync()
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
     fun selectSeason(season: ColoradoSeason) {
         _selectedSeason.value = season
     }
@@ -406,7 +545,9 @@ class HomeLedgerViewModel(
         isQuietAfterBedtime: Boolean = false,
         alternatesPartners: Boolean = false,
         isTemporary: Boolean = false,
-        houseFloor: HouseFloor = HouseFloor.WHOLE_HOME
+        houseFloor: HouseFloor = HouseFloor.WHOLE_HOME,
+        isSurvivalEssential: Boolean = false,
+        microSteps: String = ""
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
@@ -424,6 +565,8 @@ class HomeLedgerViewModel(
                 alternatesPartners = alternatesPartners,
                 isTemporary = isTemporary,
                 houseFloor = houseFloor,
+                isSurvivalEssential = isSurvivalEssential,
+                microSteps = microSteps,
                 todayEpochDay = todayEpochDay
             )
             triggerDebouncedSync()

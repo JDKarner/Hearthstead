@@ -89,12 +89,23 @@ import com.example.data.model.SystemCondition
 import com.example.ui.viewmodel.WeeklyWorkloadBalance
 import com.example.util.DateUtils
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Construction
+import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.text.style.TextDecoration
 import com.example.data.repository.SyncUiStatus
 
 @Composable
@@ -471,6 +482,277 @@ fun EveningQuietHoursBanner(
 }
 
 @Composable
+fun LowBatteryBanner(
+    onDisable: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("low_battery_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.BatterySaver,
+                contentDescription = "Low-Battery Day mode",
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Low-Battery Day Mode",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+                Text(
+                    text = "Showing bare-minimum essentials only. Everything else can wait.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                )
+            }
+            TextButton(
+                onClick = onDisable,
+                modifier = Modifier.testTag("disable_low_battery_button")
+            ) {
+                Text("Show All")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FocusSpotlightCard(
+    task: HouseholdTaskEntity,
+    preferences: HouseholdPreferences,
+    todayEpochDay: Long,
+    systemName: String?,
+    canShuffle: Boolean,
+    onComplete: () -> Unit,
+    onPickAnother: () -> Unit,
+    onSnoozeTomorrow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val microSteps = remember(task.microSteps) { task.parsedMicroSteps() }
+    var checkedSteps by remember(task.id, task.microSteps) { mutableStateOf(emptySet<Int>()) }
+    val isDueOrOverdue = task.nextDueEpochDay <= todayEpochDay
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("focus_spotlight_card"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FilterCenterFocus,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "FOCUS SPOTLIGHT · DO JUST ONE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                EffortBadge(points = task.effortPoints)
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = systemName ?: task.category.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FloorBadge(floor = task.houseFloor)
+                Text(
+                    text = "· ${DateUtils.formatDueLabel(task.nextDueEpochDay, todayEpochDay)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "· ${preferences.displayNameFor(task.assignee)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = task.title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            if (task.description.isNotBlank()) {
+                Text(
+                    text = task.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (microSteps.isNotEmpty()) {
+                MicroStepChecklistSection(
+                    taskId = task.id,
+                    steps = microSteps,
+                    checkedIndices = checkedSteps,
+                    onToggleStep = { idx ->
+                        checkedSteps = if (idx in checkedSteps) checkedSteps - idx else checkedSteps + idx
+                    }
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button(
+                    onClick = onComplete,
+                    modifier = Modifier.testTag("spotlight_complete_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Mark Done")
+                }
+
+                if (canShuffle) {
+                    OutlinedButton(
+                        onClick = onPickAnother,
+                        modifier = Modifier.testTag("pick_for_me_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shuffle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pick For Me")
+                    }
+                }
+
+                if (isDueOrOverdue) {
+                    TextButton(
+                        onClick = onSnoozeTomorrow,
+                        modifier = Modifier.testTag("spotlight_snooze_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Snooze,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Tomorrow")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicroStepChecklistSection(
+    taskId: Long,
+    steps: List<String>,
+    checkedIndices: Set<Int>,
+    onToggleStep: (Int) -> Unit
+) {
+    val allChecked = steps.isNotEmpty() && checkedIndices.size == steps.size
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (allChecked) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            steps.forEachIndexed { index, stepText ->
+                val isChecked = index in checkedIndices
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onToggleStep(index) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .testTag("micro_step_${taskId}_$index"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isChecked) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
+                        contentDescription = if (isChecked) "Step completed" else "Mark step done",
+                        tint = if (isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stepText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (isChecked) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            if (allChecked) {
+                Text(
+                    text = "All steps checked — tap the circle to finish!",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PartnerPill(
     name: String,
     selected: Boolean,
@@ -676,9 +958,13 @@ fun TaskCard(
     onComplete: () -> Unit,
     onCycleAssignee: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    onSnoozeTomorrow: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var tipExpanded by remember(task.id) { mutableStateOf(false) }
+    val microSteps = remember(task.microSteps) { task.parsedMicroSteps() }
+    var stepsExpanded by remember(task.id) { mutableStateOf(false) }
+    var checkedSteps by remember(task.id, task.microSteps) { mutableStateOf(emptySet<Int>()) }
     val isOverdue = task.nextDueEpochDay < todayEpochDay
     val isDueToday = task.nextDueEpochDay == todayEpochDay
     val dueText = DateUtils.formatDueLabel(task.nextDueEpochDay, todayEpochDay)
@@ -829,6 +1115,30 @@ fun TaskCard(
                                     }
                                 }
                             }
+                            if (task.isSurvivalEssential) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.BatterySaver,
+                                            contentDescription = "Low-Battery survival essential",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = "Essential",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         EffortBadge(points = task.effortPoints)
@@ -852,15 +1162,16 @@ fun TaskCard(
                 }
             }
 
-            // Bottom action strip: due date pill + partner reassign chip + Aurora tip toggle + delete
+            // Bottom action strip: due date pill + partner reassign chip + micro-steps + Tomorrow snooze + tip + delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -879,7 +1190,7 @@ fun TaskCard(
                                 isDueToday -> MaterialTheme.colorScheme.onTertiaryContainer
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
                     }
 
@@ -907,6 +1218,77 @@ fun TaskCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = partnerOnContainerColor(task.assignee)
                             )
+                        }
+                    }
+
+                    if (microSteps.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (stepsExpanded) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { stepsExpanded = !stepsExpanded }
+                                .testTag("micro_steps_toggle_${task.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Checklist,
+                                    contentDescription = "Toggle micro-step checklist",
+                                    tint = if (stepsExpanded) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Steps ${checkedSteps.size}/${microSteps.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (stepsExpanded) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if ((isOverdue || isDueToday) && onSnoozeTomorrow != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onSnoozeTomorrow)
+                                .testTag("snooze_task_${task.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Snooze,
+                                    contentDescription = "Push task to tomorrow",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Tomorrow",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -941,6 +1323,17 @@ fun TaskCard(
                         }
                     }
                 }
+            }
+
+            AnimatedVisibility(visible = stepsExpanded && microSteps.isNotEmpty()) {
+                MicroStepChecklistSection(
+                    taskId = task.id,
+                    steps = microSteps,
+                    checkedIndices = checkedSteps,
+                    onToggleStep = { idx ->
+                        checkedSteps = if (idx in checkedSteps) checkedSteps - idx else checkedSteps + idx
+                    }
+                )
             }
 
             AnimatedVisibility(visible = tipExpanded && task.auroraTip.isNotBlank()) {

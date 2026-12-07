@@ -1453,4 +1453,337 @@ object AuroraHomeSeeder {
             }
         }
     }
+
+    /**
+     * Non-destructive ADHD-friendly executive function upgrade:
+     * 1. Splits 5 large multi-part chores into 10 focused 5–10 minute tasks (soft-deleting old bundled rows).
+     * 2. Adds 5 ADHD blind-spot chores (doom pile sweep, cup/bottle/car trash roundup, evening launchpad reset,
+     *    med refills/supply/subscription audit, craft room & 3D printer unfinished project reset).
+     * 3. Backfills Low-Battery Day `isSurvivalEssential` flags on core essentials.
+     * 4. Backfills tappable `microSteps` checklists on multi-step chores & home maintenance tasks.
+     */
+    suspend fun applyAdhdHouseholdPackIfNeeded(
+        database: HearthsteadDatabase,
+        today: Long = DateUtils.todayEpochDay()
+    ) {
+        val systemDao = database.homeSystemDao()
+        val taskDao = database.householdTaskDao()
+        val nowMs = System.currentTimeMillis()
+
+        val serverRoomId = systemDao.getAllSystemsOnce()
+            .firstOrNull { it.name == "Home Server Rack & 3D Printer Room" }
+            ?.id
+
+        val existingTasks = taskDao.getAllTasksOnce()
+        val existingTitles = existingTasks.map { it.title }.toMutableSet()
+        val splitReplacements = mutableListOf<HouseholdTaskEntity>()
+
+        // 1. Split 5 large bundled chores into bite-sized 5–10 minute tasks
+        existingTasks.forEach { task ->
+            when (task.title) {
+                "Vacuum & mop high-traffic floors" -> {
+                    taskDao.softDeleteTaskById(task.id, nowMs)
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Vacuum Main & Sub-Main floors",
+                            description = "Quick vacuum pass over family room rug, dining area, and Sub-Main traffic lanes.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_1,
+                            effortPoints = 2,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = false,
+                            alternatesPartners = true,
+                            houseFloor = HouseFloor.MAIN_FLOOR,
+                            microSteps = "Pick up floor toys & loose cords\nVacuum Main Floor rug & dining area\nVacuum Sub-Main traffic lanes"
+                        )
+                    )
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Quick mop kitchen, dining & entryway",
+                            description = "Fast 5–10 minute damp mop of kitchen tiles, dining spills, and front entryway.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_2,
+                            effortPoints = 1,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = true,
+                            alternatesPartners = true,
+                            houseFloor = HouseFloor.MAIN_FLOOR,
+                            microSteps = "Sweep crumbs from kitchen & dining\nSpray-mop entryway, dining & kitchen floor\nRinse pad and hang dry"
+                        )
+                    )
+                }
+
+                "Sub-Main desks, craft room tidy & standing shower scrub" -> {
+                    taskDao.softDeleteTaskById(task.id, nowMs)
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Sub-Main computer desks wipe & clear",
+                            description = "Clear mugs/trash and wipe down both Sub-Main desktop computer workstations.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.UNASSIGNED,
+                            effortPoints = 1,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = true,
+                            houseFloor = HouseFloor.SUB_MAIN,
+                            microSteps = "Clear cups & wrappers from both desks\nWipe keyboards, mousepads & desk tops\nTuck loose cables and pens"
+                        )
+                    )
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Sub-Main standing shower glass & drain scrub",
+                            description = "Quick scrub of the Sub-Main standing-only shower glass, walls, and drain trap.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_2,
+                            effortPoints = 1,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = true,
+                            alternatesPartners = true,
+                            houseFloor = HouseFloor.SUB_MAIN,
+                            microSteps = "Clear hair from standing shower drain\nSpray & wipe shower glass and walls\nRinse floor & hang fresh towel"
+                        )
+                    )
+                }
+
+                "Main Floor open coat closet, entryway & play-kitchen reset" -> {
+                    taskDao.softDeleteTaskById(task.id, nowMs)
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Open front coat closet & shoe rack edit",
+                            description = "Hang coats and line up everyday shoes in the doorless Main Floor jacket closet.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_2,
+                            effortPoints = 1,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            auroraTip = "Keeping the open closet pared down to current-season coats makes the front room feel calmer instantly.",
+                            isQuietAfterBedtime = true,
+                            houseFloor = HouseFloor.MAIN_FLOOR,
+                            microSteps = "Hang fallen jackets & hoodies\nLine up everyday shoes on rack\nMove out-of-season gear downstairs"
+                        )
+                    )
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Play-kitchen & toy box 5-min reset",
+                            description = "Toss play-kitchen pieces back in place, fill misc toy boxes, and clear the ottoman.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_2,
+                            effortPoints = 1,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = true,
+                            houseFloor = HouseFloor.MAIN_FLOOR,
+                            microSteps = "Corral play-kitchen food & dishes\nDrop stray toys into misc toy boxes\nClear coffee table & ottoman"
+                        )
+                    )
+                }
+
+                "Clean server/PC dust filters, test UPS & check 3D printer safety" -> {
+                    taskDao.softDeleteTaskById(task.id, nowMs)
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Clean server & Sub-Main desktop PC dust filters",
+                            description = "Clear dry Colorado dust from the basement Unraid server and both Sub-Main desktop PC intakes.",
+                            category = TaskCategory.SYSTEM_MAINTENANCE,
+                            systemId = task.systemId ?: serverRoomId,
+                            assignee = PartnerRole.PARTNER_1,
+                            effortPoints = 1,
+                            cadenceDays = 90,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            auroraTip = "Dry Front Range dust clogs server and desktop mesh filters fast—a 10-minute blowout keeps fans quiet and cool.",
+                            isQuietAfterBedtime = true,
+                            houseFloor = HouseFloor.BASEMENT,
+                            microSteps = "Pull & clean basement Unraid server front filter\nDust both Sub-Main desktop PC intake screens\nVerify steady airflow & fan temps"
+                        )
+                    )
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Test UPS battery & check 3D printer filter/smoke alarm",
+                            description = "Run a UPS self-test, check the 3D printer HEPA/carbon filter & filament dryness, and test the basement room smoke detector.",
+                            category = TaskCategory.SYSTEM_MAINTENANCE,
+                            systemId = task.systemId ?: serverRoomId,
+                            assignee = PartnerRole.PARTNER_1,
+                            effortPoints = 1,
+                            cadenceDays = 90,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            auroraTip = "Quick quarterly safety check keeps the basement server rack and 3D printer enclosure protected.",
+                            isQuietAfterBedtime = true,
+                            houseFloor = HouseFloor.BASEMENT,
+                            microSteps = "Run UPS battery self-test & check load\nInspect 3D printer HEPA/carbon filter & wiring\nPress test button on room smoke detector"
+                        )
+                    )
+                }
+
+                "Weekly meal plan & grocery run" -> {
+                    taskDao.softDeleteTaskById(task.id, nowMs)
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Pick 5 easy dinners & build grocery list",
+                            description = "Choose 5 low-friction family dinners + toddler snacks and build the pickup or store list.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_1,
+                            effortPoints = 1,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = true,
+                            houseFloor = HouseFloor.MAIN_FLOOR,
+                            microSteps = "Scan fridge & pantry for items to use up\nPick 5 easy dinners + toddler snacks\nBuild pickup cart or shopping list"
+                        )
+                    )
+                    splitReplacements.add(
+                        HouseholdTaskEntity(
+                            title = "Weekly grocery pickup or store run",
+                            description = "Complete the weekly grocery run or curbside pickup and unpack perishables.",
+                            category = TaskCategory.WEEKLY_CHORE,
+                            assignee = PartnerRole.PARTNER_1,
+                            effortPoints = 2,
+                            cadenceDays = 7,
+                            nextDueEpochDay = task.nextDueEpochDay,
+                            isQuietAfterBedtime = false,
+                            houseFloor = HouseFloor.MAIN_FLOOR,
+                            microSteps = "Grab reusable bags from car\nComplete grocery pickup or store run\nPut away cold & frozen items first"
+                        )
+                    )
+                }
+            }
+        }
+
+        val toInsertSplits = splitReplacements.filter { it.title !in existingTitles }
+        if (toInsertSplits.isNotEmpty()) {
+            taskDao.insertTasks(toInsertSplits)
+            existingTitles.addAll(toInsertSplits.map { it.title })
+        }
+
+        // 2. Add 5 ADHD blind-spot chores idempotently
+        val adhdAdditions = listOf(
+            HouseholdTaskEntity(
+                title = "Doom pile & flat-surface basket sweep",
+                description = "Sweep random clutter off the coffee table, dining table, and counters into a catch-all basket before it turns into a permanent pile.",
+                category = TaskCategory.WEEKLY_CHORE,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 3,
+                nextDueEpochDay = today,
+                auroraTip = "ADHD-friendly win: Use one basket so you only decide 'keep here or put away' instead of getting stuck sorting every receipt.",
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.MAIN_FLOOR,
+                microSteps = "Grab a catch-all basket\nSweep coffee table, dining table & kitchen counter\nReturn obvious items & leave basket visible"
+            ),
+            HouseholdTaskEntity(
+                title = "Cup, water bottle & car trash roundup",
+                description = "Collect abandoned mugs, toddler cups, water bottles, and car wrappers from every floor and the vehicle.",
+                category = TaskCategory.WEEKLY_CHORE,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 3,
+                nextDueEpochDay = today + 1,
+                auroraTip = "Clears hidden cup clusters on Sub-Main desks, nightstands, and car cupholders in under 5 minutes.",
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.WHOLE_HOME,
+                microSteps = "Grab mugs & bottles from Sub-Main desks\nCheck Main Floor couch, table & kitchen\nClear cups, wrappers & gear from the car"
+            ),
+            HouseholdTaskEntity(
+                title = "Evening launchpad reset (keys, bags, shoes)",
+                description = "Stage keys, wallets, coats, shoes, and tomorrow's work/toddler bags by the front door so mornings run on autopilot.",
+                category = TaskCategory.DAILY_CHORE,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 1,
+                nextDueEpochDay = today,
+                auroraTip = "Eliminates morning scramble—everything needed to walk out the door lives in one visible spot.",
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.MAIN_FLOOR,
+                isSurvivalEssential = true,
+                microSteps = "Drop keys & wallets on front launchpad\nLine up shoes & coats in open closet\nStage tomorrow's work & toddler bags"
+            ),
+            HouseholdTaskEntity(
+                title = "Med refills, supply stock & subscription audit",
+                description = "Check prescriptions, restock household/pet/printer supplies before running out, and cancel unused subscriptions.",
+                category = TaskCategory.WEEKLY_CHORE,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 28,
+                nextDueEpochDay = today + 5,
+                auroraTip = "Monthly 10-minute admin check prevents last-minute med scrambles, surprise auto-renewals, and out-of-stock litter liners.",
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.WHOLE_HOME,
+                isSurvivalEssential = true,
+                microSteps = "Check prescription refill dates & order early\nVerify stock of litter liners, filters & soaps\nCancel any unused trials or subscriptions"
+            ),
+            HouseholdTaskEntity(
+                title = "Craft room & 3D printer unfinished project reset",
+                description = "Bin in-progress craft projects, clear failed 3D prints, and reset work surfaces so hobbies stay inviting.",
+                category = TaskCategory.WEEKLY_CHORE,
+                assignee = PartnerRole.UNASSIGNED,
+                effortPoints = 1,
+                cadenceDays = 14,
+                nextDueEpochDay = today + 4,
+                auroraTip = "No shame for paused projects—group active WIPs into bins so your craft table and printer bench stay usable.",
+                isQuietAfterBedtime = true,
+                houseFloor = HouseFloor.SUB_MAIN,
+                microSteps = "Group active craft WIPs into project bins\nClear failed 3D prints & seal filament spools\nWipe craft table so next project starts clean"
+            )
+        ).filter { it.title !in existingTitles }
+
+        if (adhdAdditions.isNotEmpty()) {
+            taskDao.insertTasks(adhdAdditions)
+        }
+
+        // 3. Backfill Low-Battery Survival Essential flags & micro-step checklists on remaining tasks
+        val survivalTitles = setOf(
+            "Cook family dinner & kitchen prep",
+            "Morning dishwasher unload",
+            "Quiet kitchen wipe-down & dishwasher load",
+            "Toddler bath & bedtime routine",
+            "Toddler lunch & snack prep",
+            "Empty automatic litterbox drawer & top off litter",
+            "Evening launchpad reset (keys, bags, shoes)",
+            "Med refills, supply stock & subscription audit"
+        )
+
+        val microStepsBackfill = mapOf(
+            "Quiet kitchen wipe-down & dishwasher load" to
+                "Clear sink & load dirty dishes\nWipe counters & stove splash\nStart dishwasher (or set delay-start)",
+            "Toddler bath & bedtime routine" to
+                "Warm bath & pajamas\nBrush teeth & potty stop\nStory time & lights out",
+            "Empty automatic litterbox drawer & top off litter" to
+                "Pull & tie full waste drawer bag\nInsert fresh drawer liner\nTop off clumping litter to fill line",
+            "Deep-clean automatic litterbox globe, sensors & carbon filter" to
+                "Empty old litter & remove globe\nWash & dry globe completely\nWipe optical/pinch sensors & swap carbon filter",
+            "Empty wood stove ash pan, clean glass & sweep hearth" to
+                "Confirm stove & embers are fully cool\nScoop ashes into lidded metal bucket outdoors\nWipe cool glass & sweep hearth debris",
+            "Bathrooms scrub & mirror wipe" to
+                "Spray & scrub sinks and toilets\nWipe mirrors & faucets\nSwap hand towels & empty trash",
+            "Weekly fridge purge & leftovers check" to
+                "Toss expired leftovers & mystery containers\nWipe sticky shelves or produce drawers\nNote staples running low for grocery list",
+            "Bed sheet swap & wash" to
+                "Strip primary & toddler sheets\nStart wash cycle in basement\nPut fresh fitted sheet & pillowcases on",
+            "Clean dishwasher bottom filter trap" to
+                "Twist out bottom cylinder filter\nRinse mesh under warm water\nWipe door gasket & reinstall filter",
+            "Test garage door safety sensors & lube rollers" to
+                "Test auto-reverse with a 2x4 board\nWipe photo-eye sensor lenses\nSpray silicone lube on steel rollers & hinges",
+            "Inspect washer hoses, under-sink valves & AC drain line" to
+                "Check washer braided hoses for drips/bulges\nGently exercise under-sink shutoff valves\nPour vinegar down AC condensate drain line",
+            "Clean bathroom exhaust fans & inspect tub/shower caulk" to
+                "Pop off & vacuum exhaust fan grilles\nCheck tub & shower surround caulk for gaps\nNote any spots needing 100% silicone touch-up"
+        )
+
+        taskDao.getAllTasksOnce().forEach { task ->
+            val shouldBeSurvival = task.title in survivalTitles
+            val backfillSteps = if (task.microSteps.isBlank()) microStepsBackfill[task.title] else null
+            if ((shouldBeSurvival && !task.isSurvivalEssential) || backfillSteps != null) {
+                taskDao.updateTask(
+                    task.copy(
+                        isSurvivalEssential = task.isSurvivalEssential || shouldBeSurvival,
+                        microSteps = backfillSteps ?: task.microSteps,
+                        updatedAtMs = nowMs,
+                        needsSync = true
+                    )
+                )
+            }
+        }
+    }
 }

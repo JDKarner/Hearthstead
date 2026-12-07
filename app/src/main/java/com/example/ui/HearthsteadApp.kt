@@ -94,6 +94,7 @@ fun HearthsteadApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val undoPrompt by viewModel.undoPrompt.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val serverConnectFeedback by viewModel.serverConnectFeedback.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -153,6 +154,15 @@ fun HearthsteadApp(
         } else {
             viewModel.clearUndoPrompt()
         }
+    }
+
+    LaunchedEffect(statusMessage) {
+        val message = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            message = message,
+            duration = SnackbarDuration.Short
+        )
+        viewModel.clearStatusMessage()
     }
 
     val isTopLevel = visibleDestinations.any { it.route == currentRoute }
@@ -244,6 +254,11 @@ fun HearthsteadApp(
                                 onSelectFilter = viewModel::selectFilter,
                                 onSelectFloor = viewModel::selectFloor,
                                 onToggleEveningQuietBypass = viewModel::toggleEveningQuietBypass,
+                                onToggleFocusMode = viewModel::toggleFocusMode,
+                                onToggleLowBatteryMode = viewModel::toggleLowBatteryMode,
+                                onPickForMe = viewModel::pickRandomFocusTask,
+                                onSnoozeTaskToTomorrow = viewModel::snoozeTaskToTomorrow,
+                                onSnoozeAllOverdue = viewModel::snoozeAllOverdueToTomorrow,
                                 onCompleteTask = { viewModel.completeTask(it) },
                                 onCycleAssignee = viewModel::cycleTaskAssignee,
                                 onDeleteTask = viewModel::deleteTask,

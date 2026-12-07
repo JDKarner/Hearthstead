@@ -150,8 +150,10 @@
     taskEffortInput: document.getElementById('taskEffortInput'),
     taskQuietInput: document.getElementById('taskQuietInput'),
     taskAlternatesInput: document.getElementById('taskAlternatesInput'),
+    taskSurvivalInput: document.getElementById('taskSurvivalInput'),
     taskTemporaryRow: document.getElementById('taskTemporaryRow'),
     taskTemporaryInput: document.getElementById('taskTemporaryInput'),
+    taskMicroStepsInput: document.getElementById('taskMicroStepsInput'),
     taskTipInput: document.getElementById('taskTipInput'),
     taskModalError: document.getElementById('taskModalError'),
     taskModalSubmitBtn: document.getElementById('taskModalSubmitBtn'),
@@ -576,7 +578,15 @@
     badges.appendChild(makeBadge(`${task.effortPoints} pt${task.effortPoints === 1 ? '' : 's'}`));
 
     if (task.isQuietAfterBedtime) badges.appendChild(makeBadge('Quiet After Bedtime'));
+    if (task.isSurvivalEssential) badges.appendChild(makeBadge('Survival Essential', 'ok'));
     if (task.alternatesPartners) badges.appendChild(makeBadge('Alternates'));
+    const microStepsList = String(task.microSteps || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (microStepsList.length > 0) {
+      badges.appendChild(makeBadge(`${microStepsList.length} step${microStepsList.length === 1 ? '' : 's'}`));
+    }
 
     const sysName = systemNameBySyncId(task.systemSyncId);
     if (sysName) badges.appendChild(makeBadge(`System: ${sysName}`));
@@ -666,11 +676,13 @@
     const filtered = allTasks.filter((t) => {
       if (catFilter === 'TEMPORARY' && !t.isTemporary) return false;
       if (catFilter === 'QUIET' && (!t.isQuietAfterBedtime || t.houseFloor === 'TOP_FLOOR')) return false;
+      if (catFilter === 'SURVIVAL' && !t.isSurvivalEssential) return false;
       if (catFilter === 'ALTERNATING' && !t.alternatesPartners) return false;
       if (
         catFilter !== 'ALL' &&
         catFilter !== 'TEMPORARY' &&
         catFilter !== 'QUIET' &&
+        catFilter !== 'SURVIVAL' &&
         catFilter !== 'ALTERNATING' &&
         t.category !== catFilter
       ) {
@@ -913,7 +925,9 @@
     els.taskEffortInput.value = String(task ? task.effortPoints : 1);
     els.taskQuietInput.checked = Boolean(task && task.isQuietAfterBedtime);
     els.taskAlternatesInput.checked = Boolean(task && task.alternatesPartners);
+    els.taskSurvivalInput.checked = Boolean(task && task.isSurvivalEssential);
     els.taskTemporaryInput.checked = promotingTaskMode ? false : Boolean(task && task.isTemporary);
+    els.taskMicroStepsInput.value = task ? (task.microSteps || '') : '';
     els.taskTipInput.value = task ? task.auroraTip : '';
 
     openModal(els.taskModal);
@@ -1149,8 +1163,10 @@
       nextDueEpochDay: isoDateToEpochDay(els.taskDueDateInput.value),
       isQuietAfterBedtime: els.taskQuietInput.checked,
       alternatesPartners: els.taskAlternatesInput.checked,
+      isSurvivalEssential: els.taskSurvivalInput.checked,
       isTemporary: promotingTaskMode ? false : els.taskTemporaryInput.checked,
       houseFloor: els.taskFloorInput.value,
+      microSteps: els.taskMicroStepsInput.value.trim(),
       auroraTip: els.taskTipInput.value.trim()
     };
 

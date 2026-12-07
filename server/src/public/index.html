@@ -165,6 +165,7 @@
               <option value="SYSTEM_MAINTENANCE">System Maintenance</option>
               <option value="SEASONAL_AURORA">Seasonal (Aurora)</option>
               <option value="QUIET">Quiet After Bedtime</option>
+              <option value="SURVIVAL">Survival Essentials (Low-Battery)</option>
               <option value="ALTERNATING">Alternates Partners</option>
             </select>
             <select id="taskAssigneeFilter" aria-label="Filter by assignee">
@@ -419,12 +420,25 @@
           </label>
         </div>
 
+        <label class="toggle-row compact">
+          <input type="checkbox" id="taskSurvivalInput" />
+          <span>
+            <strong>Low-Battery Survival Essential</strong>
+            <small>Stays visible during Low-Battery Day mode for bare-minimum upkeep</small>
+          </span>
+        </label>
+
         <label class="toggle-row compact" id="taskTemporaryRow">
           <input type="checkbox" id="taskTemporaryInput" />
           <span>
             <strong>One-Off Temporary Task</strong>
             <small>Archives after completion instead of repeating</small>
           </span>
+        </label>
+
+        <label class="field">
+          <span>Micro-Step Checklist (optional, one step per line)</span>
+          <textarea id="taskMicroStepsInput" rows="3" maxlength="1200" placeholder="Grab basket&#10;Sweep flat surfaces&#10;Return obvious items"></textarea>
         </label>
 
         <label class="field">

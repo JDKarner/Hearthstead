@@ -340,6 +340,8 @@ test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync
               alternatesPartners: false,
               isTemporary: true,
               houseFloor: 'EXTERIOR_GARAGE',
+              isSurvivalEssential: true,
+              microSteps: 'Grab silicone spray\nWipe tracks\nTest door bounce',
               updatedAtMs: now,
               deletedAtMs: null
             }
@@ -355,6 +357,8 @@ test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync
     assert.equal(catalog1.tasks.length, 1);
     assert.equal(catalog1.tasks[0].isTemporary, true);
     assert.equal(catalog1.tasks[0].houseFloor, 'EXTERIOR_GARAGE');
+    assert.equal(catalog1.tasks[0].isSurvivalEssential, true);
+    assert.equal(catalog1.tasks[0].microSteps, 'Grab silicone spray\nWipe tracks\nTest door bounce');
 
     // 5. Admin creates Home System (Garage Door & Opener), edits it, and promotes temp task linked to it
     const createdSys = await fetch(`${adminUrl}/admin/api/systems`, {
@@ -383,13 +387,20 @@ test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync
         cadenceDays: 180,
         systemSyncId: createdSys.system.syncId,
         alternatesPartners: true,
-        houseFloor: 'SUB_MAIN'
+        houseFloor: 'SUB_MAIN',
+        isSurvivalEssential: false,
+        microSteps: 'Test 2x4 auto-reverse block\nWipe photo-eye lenses\nSpray silicone on rollers'
       })
     }).then((r) => r.json());
     assert.equal(promotedRes.task.isTemporary, false);
     assert.equal(promotedRes.task.cadenceDays, 180);
     assert.equal(promotedRes.task.systemSyncId, createdSys.system.syncId);
     assert.equal(promotedRes.task.houseFloor, 'SUB_MAIN');
+    assert.equal(promotedRes.task.isSurvivalEssential, false);
+    assert.equal(
+      promotedRes.task.microSteps,
+      'Test 2x4 auto-reverse block\nWipe photo-eye lenses\nSpray silicone on rollers'
+    );
 
     // 6. Admin creates, updates, and soft-deletes a Young Child Helper chore
     const createdHelper = await fetch(`${adminUrl}/admin/api/toddler-chores`, {
@@ -428,6 +439,11 @@ test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync
     assert.equal(pulledTask.cadenceDays, 180);
     assert.equal(pulledTask.systemSyncId, createdSys.system.syncId);
     assert.equal(pulledTask.houseFloor, 'SUB_MAIN');
+    assert.equal(pulledTask.isSurvivalEssential, false);
+    assert.equal(
+      pulledTask.microSteps,
+      'Test 2x4 auto-reverse block\nWipe photo-eye lenses\nSpray silicone on rollers'
+    );
 
     const pulledSys = p2Pull.pull.systems.find((s) => s.syncId === createdSys.system.syncId);
     assert.ok(pulledSys);

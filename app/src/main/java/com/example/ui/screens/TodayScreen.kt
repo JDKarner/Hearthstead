@@ -21,17 +21,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +64,8 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.example.ui.components.AddTaskDialog
 import com.example.ui.components.EmptyCraftsmanCard
 import com.example.ui.components.EveningQuietHoursBanner
+import com.example.ui.components.FocusSpotlightCard
+import com.example.ui.components.LowBatteryBanner
 import com.example.ui.components.PartnerSwitcherBar
 import com.example.ui.components.SyncStatusBanner
 import com.example.ui.components.TaskCard
@@ -73,6 +81,11 @@ fun TodayScreen(
     onSelectFilter: (TaskFilter) -> Unit,
     onSelectFloor: (HouseFloor?) -> Unit,
     onToggleEveningQuietBypass: () -> Unit,
+    onToggleFocusMode: () -> Unit,
+    onToggleLowBatteryMode: () -> Unit,
+    onPickForMe: () -> Unit,
+    onSnoozeTaskToTomorrow: (HouseholdTaskEntity) -> Unit,
+    onSnoozeAllOverdue: () -> Unit,
     onCompleteTask: (HouseholdTaskEntity) -> Unit,
     onCycleAssignee: (HouseholdTaskEntity) -> Unit,
     onDeleteTask: (Long) -> Unit,
@@ -89,7 +102,9 @@ fun TodayScreen(
         isQuietAfterBedtime: Boolean,
         alternatesPartners: Boolean,
         isTemporary: Boolean,
-        houseFloor: HouseFloor
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
     ) -> Unit,
     onRefresh: () -> Unit,
     onOpenSync: () -> Unit,
@@ -193,7 +208,7 @@ fun TodayScreen(
                 )
             }
 
-            // Overdue alert banner if needed
+            // Overdue alert banner with quick Push to Tomorrow relief button
             if (uiState.overdueCount > 0) {
                 item(key = "overdue_banner") {
                     Surface(
@@ -206,9 +221,9 @@ fun TodayScreen(
                             .testTag("overdue_alert_banner")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.WarningAmber,
@@ -217,12 +232,95 @@ fun TodayScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = "${uiState.overdueCount} home maintenance item${if (uiState.overdueCount > 1) "s" else ""} overdue — tap to review",
+                                text = "${uiState.overdueCount} item${if (uiState.overdueCount > 1) "s" else ""} overdue — tap to review",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
                             )
+                            TextButton(
+                                onClick = onSnoozeAllOverdue,
+                                modifier = Modifier.testTag("snooze_all_overdue_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Snooze,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Push to Tomorrow")
+                            }
                         }
                     }
+                }
+            }
+
+            // Executive Function Bar: Focus Mode + Low-Battery Day + Pick For Me
+            item(key = "executive_function_bar") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item(key = "focus_chip") {
+                        FilterChip(
+                            selected = uiState.focusModeEnabled,
+                            onClick = onToggleFocusMode,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.FilterCenterFocus,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Focus Mode (1–3)") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("focus_mode_chip")
+                        )
+                    }
+                    item(key = "low_battery_chip") {
+                        FilterChip(
+                            selected = uiState.lowBatteryModeEnabled,
+                            onClick = onToggleLowBatteryMode,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.BatterySaver,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Low-Battery Day") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.tertiary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onTertiary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onTertiary
+                            ),
+                            modifier = Modifier.testTag("low_battery_mode_chip")
+                        )
+                    }
+                    item(key = "pick_for_me_quick_chip") {
+                        FilterChip(
+                            selected = false,
+                            onClick = onPickForMe,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Shuffle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Pick For Me") },
+                            modifier = Modifier.testTag("quick_pick_for_me_chip")
+                        )
+                    }
+                }
+            }
+
+            if (uiState.lowBatteryModeEnabled) {
+                item(key = "low_battery_banner") {
+                    LowBatteryBanner(onDisable = onToggleLowBatteryMode)
                 }
             }
 
@@ -316,6 +414,23 @@ fun TodayScreen(
                 }
             }
 
+            // Focus Mode Spotlight Card (1 highlighted task + Pick For Me shuffle)
+            val spotlight = uiState.spotlightTask
+            if (uiState.focusModeEnabled && spotlight != null) {
+                item(key = "focus_spotlight") {
+                    FocusSpotlightCard(
+                        task = spotlight,
+                        preferences = uiState.preferences,
+                        todayEpochDay = uiState.todayEpochDay,
+                        systemName = spotlight.systemId?.let { systemNameById[it] },
+                        canShuffle = uiState.totalMatchingBeforeFocusCount > 1,
+                        onComplete = { onCompleteTask(spotlight) },
+                        onPickAnother = onPickForMe,
+                        onSnoozeTomorrow = { onSnoozeTaskToTomorrow(spotlight) }
+                    )
+                }
+            }
+
             // Section Title
             item(key = "section_header") {
                 Row(
@@ -324,24 +439,39 @@ fun TodayScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Chores & Routine Upkeep",
+                        text = if (uiState.focusModeEnabled && spotlight != null) {
+                            "Up Next (Focus Preview)"
+                        } else if (uiState.lowBatteryModeEnabled) {
+                            "Survival Essentials"
+                        } else {
+                            "Chores & Routine Upkeep"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
+                    val shownCount = uiState.todayTasks.size + if (spotlight != null) 1 else 0
                     Text(
-                        text = "${uiState.todayTasks.size} items",
+                        text = if (uiState.focusModeEnabled && uiState.totalMatchingBeforeFocusCount > shownCount) {
+                            "$shownCount of ${uiState.totalMatchingBeforeFocusCount}"
+                        } else {
+                            "$shownCount items"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            if (uiState.todayTasks.isEmpty()) {
+            if (uiState.todayTasks.isEmpty() && spotlight == null) {
                 item(key = "empty_tasks") {
                     EmptyCraftsmanCard(
                         icon = Icons.Filled.CheckCircle,
                         title = "All clear in this view",
-                        subtitle = "Switch filters or tap Add Task to schedule a new chore or 1980s home check."
+                        subtitle = if (uiState.lowBatteryModeEnabled) {
+                            "Every bare-minimum essential in this filter is handled. Rest up!"
+                        } else {
+                            "Switch filters or tap Add Task to schedule a new chore or 1980s home check."
+                        }
                     )
                 }
             } else {
@@ -356,12 +486,26 @@ fun TodayScreen(
                         systemName = task.systemId?.let { systemNameById[it] },
                         onComplete = { onCompleteTask(task) },
                         onCycleAssignee = { onCycleAssignee(task) },
+                        onSnoozeTomorrow = { onSnoozeTaskToTomorrow(task) },
                         onDelete = if (!uiState.preferences.isServerConnected || task.isTemporary) {
                             { onDeleteTask(task.id) }
                         } else {
                             null
                         }
                     )
+                }
+
+                if (uiState.focusModeEnabled && uiState.totalMatchingBeforeFocusCount > (uiState.todayTasks.size + if (spotlight != null) 1 else 0)) {
+                    item(key = "exit_focus_button") {
+                        OutlinedButton(
+                            onClick = onToggleFocusMode,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("exit_focus_show_all_button")
+                        ) {
+                            Text("Show all ${uiState.totalMatchingBeforeFocusCount} tasks")
+                        }
+                    }
                 }
             }
         }
@@ -390,8 +534,8 @@ fun TodayScreen(
             systems = uiState.systems,
             initialFloor = uiState.selectedFloor ?: HouseFloor.WHOLE_HOME,
             onDismiss = { showAddDialog = false },
-            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor ->
-                onAddTask(title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor)
+            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor, isSurvival, steps ->
+                onAddTask(title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, isTemp, floor, isSurvival, steps)
                 showAddDialog = false
             }
         )

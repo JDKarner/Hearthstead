@@ -221,7 +221,15 @@
     supplyQtyInput: document.getElementById('supplyQtyInput'),
     supplyLowInput: document.getElementById('supplyLowInput'),
     supplyModalError: document.getElementById('supplyModalError'),
-    supplyModalSubmitBtn: document.getElementById('supplyModalSubmitBtn')
+    supplyModalSubmitBtn: document.getElementById('supplyModalSubmitBtn'),
+
+    // Task History & Revert Modal
+    taskHistoryModal: document.getElementById('taskHistoryModal'),
+    taskHistoryModalTitle: document.getElementById('taskHistoryModalTitle'),
+    taskHistoryCurrentBox: document.getElementById('taskHistoryCurrentBox'),
+    taskHistoryModalError: document.getElementById('taskHistoryModalError'),
+    taskHistoryList: document.getElementById('taskHistoryList'),
+    taskHistoryCountNote: document.getElementById('taskHistoryCountNote')
   };
 
   function clearChildren(node) {
@@ -665,6 +673,14 @@
       editBtn.addEventListener('click', () => openTaskModal(task, false));
       actions.appendChild(editBtn);
     }
+
+    const historyBtn = document.createElement('button');
+    historyBtn.type = 'button';
+    historyBtn.className = 'btn btn-secondary btn-sm';
+    const revCount = Number(task.revisionCount || 0);
+    historyBtn.textContent = revCount > 0 ? `History (${revCount})` : 'History';
+    historyBtn.addEventListener('click', () => openTaskHistoryModal(task));
+    actions.appendChild(historyBtn);
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -1153,6 +1169,201 @@
     els.supplyNameInput.focus();
   }
 
+  function formatChangeSource(source) {
+    if (source === 'phone_sync') return 'Phone Sync';
+    if (source === 'admin_edit') return 'Admin Edit';
+    if (source === 'admin_promote') return 'Admin Promote';
+    if (source === 'admin_revert') return 'Admin Revert';
+    if (source === 'admin_delete') return 'Admin Delete';
+    return source || 'Change';
+  }
+
+  function buildSnapshotBadges(snap) {
+    const badges = document.createElement('div');
+    badges.className = 'badge-row';
+    badges.appendChild(makeBadge(CATEGORY_LABELS[snap.category] || snap.category));
+    if (snap.season) badges.appendChild(makeBadge(snap.season));
+    if (snap.houseFloor && snap.houseFloor !== 'WHOLE_HOME') {
+      badges.appendChild(makeBadge(FLOOR_LABELS[snap.houseFloor] || snap.houseFloor));
+    }
+    badges.appendChild(makeBadge(assigneeLabel(snap.assignee), 'ok'));
+    badges.appendChild(makeBadge(formatCadence(snap.cadenceDays, snap.isTemporary)));
+    badges.appendChild(makeBadge(`Due ${epochDayToIsoDate(snap.nextDueEpochDay)}`));
+    badges.appendChild(makeBadge(`${snap.effortPoints} pt${snap.effortPoints === 1 ? '' : 's'}`));
+    if (snap.isQuietAfterBedtime) badges.appendChild(makeBadge('Quiet'));
+    if (snap.isSurvivalEssential) badges.appendChild(makeBadge('Survival Essential', 'ok'));
+    if (snap.alternatesPartners) badges.appendChild(makeBadge('Alternates'));
+    const steps = String(snap.microSteps || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (steps.length > 0) {
+      badges.appendChild(makeBadge(`${steps.length} step${steps.length === 1 ? '' : 's'}`));
+    }
+    const sysName = systemNameBySyncId(snap.systemSyncId);
+    if (sysName) badges.appendChild(makeBadge(`System: ${sysName}`));
+    return badges;
+  }
+
+  async function openTaskHistoryModal(task) {
+    els.taskHistoryModalError.hidden = true;
+    els.taskHistoryModalTitle.textContent = task.title;
+    clearChildren(els.taskHistoryCurrentBox);
+    clearChildren(els.taskHistoryList);
+    els.taskHistoryCountNote.textContent = 'Loading change history...';
+
+    const loadingEl = document.createElement('div');
+    loadingEl.className = 'empty-state';
+    loadingEl.textContent = 'Loading previous snapshots...';
+    els.taskHistoryList.appendChild(loadingEl);
+    openModal(els.taskHistoryModal);
+
+    try {
+      const data = await apiFetch(`/admin/api/tasks/${encodeURIComponent(task.syncId)}/history`);
+      renderTaskHistoryContent(data.task, data.revisions || []);
+    } catch (err) {
+      clearChildren(els.taskHistoryList);
+      els.taskHistoryCountNote.textContent = '';
+      els.taskHistoryModalError.textContent = err.message;
+      els.taskHistoryModalError.hidden = false;
+    }
+  }
+
+  function renderTaskHistoryContent(currentTask, revisions) {
+    els.taskHistoryModalTitle.textContent = currentTask.title;
+    clearChildren(els.taskHistoryCurrentBox);
+    clearChildren(els.taskHistoryList);
+
+    const curLabel = document.createElement('span');
+    curLabel.className = 'eyebrow';
+    curLabel.textContent = 'Current Active State';
+    els.taskHistoryCurrentBox.appendChild(curLabel);
+
+    const curTitle = document.createElement('strong');
+    curTitle.textContent = currentTask.title;
+    els.taskHistoryCurrentBox.appendChild(curTitle);
+
+    if (currentTask.description) {
+      const curDesc = document.createElement('p');
+      curDesc.className = 'catalog-item-desc';
+      curDesc.textContent = currentTask.description;
+      els.taskHistoryCurrentBox.appendChild(curDesc);
+    }
+    els.taskHistoryCurrentBox.appendChild(buildSnapshotBadges(currentTask));
+
+    els.taskHistoryCountNote.textContent =
+      revisions.length === 0
+        ? 'No previous edits recorded yet'
+        : `${revisions.length} saved previous state${revisions.length === 1 ? '' : 's'} (up to 25 kept)`;
+
+    if (revisions.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent =
+        'No previous revisions recorded for this task yet. Edits from phones or the Admin Console will automatically appear here.';
+      els.taskHistoryList.appendChild(empty);
+      return;
+    }
+
+    for (const rev of revisions) {
+      const snap = rev.snapshot || {};
+      const entry = document.createElement('div');
+      entry.className = 'history-entry';
+
+      const header = document.createElement('div');
+      header.className = 'history-entry-header';
+
+      const metaCol = document.createElement('div');
+      metaCol.className = 'stack-sm';
+
+      const metaBadges = document.createElement('div');
+      metaBadges.className = 'badge-row';
+      metaBadges.appendChild(makeBadge(`Snapshot #${rev.id}`));
+      metaBadges.appendChild(
+        makeBadge(
+          formatChangeSource(rev.changeSource),
+          rev.changeSource === 'phone_sync' ? 'temp' : rev.changeSource === 'admin_revert' ? 'ok' : ''
+        )
+      );
+      metaBadges.appendChild(makeBadge(`by ${rev.changedBy || 'unknown'}`));
+      metaBadges.appendChild(makeBadge(formatTimestamp(rev.changedAtMs)));
+      metaCol.appendChild(metaBadges);
+
+      const summaryEl = document.createElement('p');
+      summaryEl.className = 'history-summary';
+      summaryEl.textContent = rev.changeSummary || 'Task modified';
+      metaCol.appendChild(summaryEl);
+
+      const revertBtn = document.createElement('button');
+      revertBtn.type = 'button';
+      revertBtn.className = 'btn btn-amber btn-sm';
+      revertBtn.textContent = 'Revert to This State';
+      revertBtn.addEventListener('click', async () => {
+        const snapTitle = snap.title || currentTask.title;
+        if (
+          !window.confirm(
+            `Revert "${currentTask.title}" back to Snapshot #${rev.id} ("${snapTitle}")? The current state will also be saved in history so you can undo if needed.`
+          )
+        ) {
+          return;
+        }
+        els.taskHistoryModalError.hidden = true;
+        revertBtn.disabled = true;
+        revertBtn.textContent = 'Reverting...';
+        try {
+          const result = await apiFetch(
+            `/admin/api/tasks/${encodeURIComponent(currentTask.syncId)}/revert/${encodeURIComponent(String(rev.id))}`,
+            { method: 'POST', body: JSON.stringify({}) }
+          );
+          showNotice(`Reverted "${result.task.title}" to Snapshot #${rev.id}. Phones will update on next sync.`);
+          await loadAll();
+          const refreshed = await apiFetch(`/admin/api/tasks/${encodeURIComponent(currentTask.syncId)}/history`);
+          renderTaskHistoryContent(refreshed.task, refreshed.revisions || []);
+        } catch (err) {
+          els.taskHistoryModalError.textContent = err.message;
+          els.taskHistoryModalError.hidden = false;
+          revertBtn.disabled = false;
+          revertBtn.textContent = 'Revert to This State';
+        }
+      });
+
+      header.appendChild(metaCol);
+      header.appendChild(revertBtn);
+      entry.appendChild(header);
+
+      const snapBox = document.createElement('div');
+      snapBox.className = 'history-snapshot-box';
+
+      const snapLabel = document.createElement('span');
+      snapLabel.className = 'muted';
+      snapLabel.textContent = 'State before that change:';
+      snapBox.appendChild(snapLabel);
+
+      const snapTitleEl = document.createElement('strong');
+      snapTitleEl.textContent = snap.title || '(Untitled)';
+      snapBox.appendChild(snapTitleEl);
+
+      if (snap.description) {
+        const snapDesc = document.createElement('p');
+        snapDesc.className = 'catalog-item-desc';
+        snapDesc.textContent = snap.description;
+        snapBox.appendChild(snapDesc);
+      }
+
+      snapBox.appendChild(buildSnapshotBadges(snap));
+
+      if (snap.auroraTip) {
+        const tip = document.createElement('p');
+        tip.className = 'catalog-item-tip';
+        tip.textContent = `Tip: ${snap.auroraTip}`;
+        snapBox.appendChild(tip);
+      }
+
+      entry.appendChild(snapBox);
+      els.taskHistoryList.appendChild(entry);
+    }
+  }
+
   async function loadAll() {
     const [dashboard, catalog] = await Promise.all([
       apiFetch('/admin/api/dashboard'),
@@ -1216,7 +1427,8 @@
       if (modal) closeModal(modal);
     });
   }
-  for (const modal of [els.taskModal, els.systemModal, els.helperModal, els.supplyModal]) {
+  for (const modal of [els.taskModal, els.systemModal, els.helperModal, els.supplyModal, els.resetCatalogModal, els.taskHistoryModal]) {
+    if (!modal) continue;
     modal.addEventListener('click', (e) => {
       if (e.target === modal) closeModal(modal);
     });
@@ -1227,6 +1439,8 @@
       closeModal(els.systemModal);
       closeModal(els.helperModal);
       closeModal(els.supplyModal);
+      closeModal(els.resetCatalogModal);
+      closeModal(els.taskHistoryModal);
     }
   });
 

@@ -1072,6 +1072,68 @@ class ExampleRobolectricTest {
             prefsStore.disconnectServer()
         }
     }
+
+    @Test
+    fun `updateTask edits task fields, preserves syncId and due date, and marks task dirty for sync`() = runTest {
+        val today = 20_400L
+        val taskId = repository.addTask(
+            title = "Replace furnace filter",
+            description = "Old description",
+            category = TaskCategory.SYSTEM_MAINTENANCE,
+            season = null,
+            systemId = null,
+            assignee = PartnerRole.PARTNER_1,
+            effortPoints = 1,
+            cadenceDays = 90,
+            auroraTip = "Original tip",
+            isQuietAfterBedtime = false,
+            alternatesPartners = false,
+            isTemporary = false,
+            houseFloor = HouseFloor.BASEMENT,
+            isSurvivalEssential = false,
+            microSteps = "Step 1\nStep 2",
+            todayEpochDay = today
+        )
+        val original = db.householdTaskDao().getTaskById(taskId)!!
+        // Simulate clean synced state before user edits via press-and-hold
+        db.householdTaskDao().updateTask(original.copy(needsSync = false))
+        val synced = db.householdTaskDao().getTaskById(taskId)!!
+        assertFalse(synced.needsSync)
+
+        repository.updateTask(
+            task = synced,
+            title = "Replace MERV-11 furnace filter",
+            description = "Turn off thermostat first",
+            category = TaskCategory.SYSTEM_MAINTENANCE,
+            season = null,
+            systemId = null,
+            assignee = PartnerRole.PARTNER_2,
+            effortPoints = 2,
+            cadenceDays = 60,
+            auroraTip = "Check airflow arrow",
+            isQuietAfterBedtime = true,
+            alternatesPartners = true,
+            houseFloor = HouseFloor.SUB_MAIN,
+            isSurvivalEssential = true,
+            microSteps = "  Turn off HVAC  \n\nSwap filter  "
+        )
+
+        val updated = db.householdTaskDao().getTaskById(taskId)!!
+        assertEquals(original.syncId, updated.syncId)
+        assertEquals(today, updated.nextDueEpochDay)
+        assertFalse(updated.isTemporary)
+        assertEquals("Replace MERV-11 furnace filter", updated.title)
+        assertEquals("Turn off thermostat first", updated.description)
+        assertEquals(PartnerRole.PARTNER_2, updated.assignee)
+        assertEquals(2, updated.effortPoints)
+        assertEquals(60, updated.cadenceDays)
+        assertEquals("Check airflow arrow", updated.auroraTip)
+        assertTrue(updated.isQuietAfterBedtime)
+        assertTrue(updated.alternatesPartners)
+        assertEquals(HouseFloor.SUB_MAIN, updated.houseFloor)
+        assertTrue(updated.isSurvivalEssential)
+        assertEquals("Turn off HVAC\nSwap filter", updated.microSteps)
+        assertTrue(updated.needsSync)
+        assertTrue(updated.updatedAtMs > original.updatedAtMs)
+    }
 }
-
-

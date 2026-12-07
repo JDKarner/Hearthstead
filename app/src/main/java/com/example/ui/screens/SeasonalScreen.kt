@@ -4,7 +4,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,6 +59,7 @@ import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.TaskCategory
 import com.example.ui.components.AddTaskDialog
+import com.example.ui.components.EditTaskDialog
 import com.example.ui.components.EmptyCraftsmanCard
 import com.example.ui.components.FloorBadge
 import com.example.ui.components.partnerContainerColor
@@ -87,10 +92,28 @@ fun SeasonalScreen(
         isSurvivalEssential: Boolean,
         microSteps: String
     ) -> Unit,
+    onUpdateTask: (
+        task: HouseholdTaskEntity,
+        title: String,
+        description: String,
+        category: TaskCategory,
+        season: ColoradoSeason?,
+        systemId: Long?,
+        assignee: PartnerRole,
+        effortPoints: Int,
+        cadenceDays: Int,
+        auroraTip: String,
+        isQuietAfterBedtime: Boolean,
+        alternatesPartners: Boolean,
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<HouseholdTaskEntity?>(null) }
     val currentSeason = remember { DateUtils.currentColoradoSeason() }
     val selectedSeason = uiState.selectedSeason
     val seasonTasks = remember(uiState.allTasks, selectedSeason) {
@@ -261,7 +284,8 @@ fun SeasonalScreen(
                         task = task,
                         preferences = uiState.preferences,
                         onComplete = { onCompleteSeasonalTask(task) },
-                        onCycleAssignee = { onCycleAssignee(task) }
+                        onCycleAssignee = { onCycleAssignee(task) },
+                        onLongPressEdit = { editingTask = task }
                     )
                 }
             }
@@ -293,19 +317,36 @@ fun SeasonalScreen(
             }
         )
     }
+    val pendingEdit = editingTask
+    if (pendingEdit != null) {
+        EditTaskDialog(
+            task = pendingEdit,
+            preferences = uiState.preferences,
+            systems = uiState.systems,
+            onDismiss = { editingTask = null },
+            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, floor, isSurvival, steps ->
+                onUpdateTask(pendingEdit, title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, floor, isSurvival, steps)
+                editingTask = null
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SeasonalTaskCard(
     task: HouseholdTaskEntity,
     preferences: com.example.data.model.HouseholdPreferences,
     onComplete: () -> Unit,
-    onCycleAssignee: () -> Unit
+    onCycleAssignee: () -> Unit,
+    onLongPressEdit: () -> Unit
 ) {
     val done = task.isSeasonalDoneThisCycle
+    val haptics = LocalHapticFeedback.current
+    val cardShape = MaterialTheme.shapes.medium
 
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = cardShape,
         color = if (done) {
             MaterialTheme.colorScheme.surfaceContainerLow
         } else {
@@ -321,6 +362,15 @@ private fun SeasonalTaskCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(cardShape)
+            .combinedClickable(
+                onClick = {},
+                onLongClickLabel = "Edit task",
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPressEdit()
+                }
+            )
             .testTag("seasonal_card_${task.id}")
     ) {
         Column(

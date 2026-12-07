@@ -718,6 +718,29 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL: TASK CHANGE HISTORY & REVERT ==================== -->
+  <div class="modal-backdrop" id="taskHistoryModal" hidden role="dialog" aria-modal="true" aria-labelledby="taskHistoryModalTitle">
+    <div class="modal-card">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow">Task Change History &amp; Revert</span>
+          <h2 id="taskHistoryModalTitle">Previous States</h2>
+        </div>
+        <button type="button" class="btn btn-ghost" data-close-modal="taskHistoryModal" aria-label="Close">✕</button>
+      </div>
+      <p class="muted">
+        Every edit from a phone or the Admin Console saves the previous state here. Reverting restores that snapshot and syncs it to all connected phones.
+      </p>
+      <div class="history-current-box" id="taskHistoryCurrentBox"></div>
+      <p class="error-text" id="taskHistoryModalError" hidden></p>
+      <div id="taskHistoryList" class="stack-sm history-list"></div>
+      <div class="row-between wrap">
+        <span class="muted" id="taskHistoryCountNote"></span>
+        <button type="button" class="btn btn-secondary" data-close-modal="taskHistoryModal">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/admin.js" defer></script>
 </body>
 </html>

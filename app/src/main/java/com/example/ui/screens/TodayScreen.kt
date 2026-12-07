@@ -63,6 +63,7 @@ import com.example.data.model.TaskCategory
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.example.ui.components.AddTaskDialog
+import com.example.ui.components.EditTaskDialog
 import com.example.ui.components.EmptyCraftsmanCard
 import com.example.ui.components.EveningQuietHoursBanner
 import com.example.ui.components.FocusSpotlightCard
@@ -113,11 +114,29 @@ fun TodayScreen(
     onOpenSettings: () -> Unit,
     onHandOffTask: (HouseholdTaskEntity, String) -> Unit = { _, _ -> },
     onAcknowledgeHandoff: (HouseholdTaskEntity) -> Unit = {},
+    onUpdateTask: (
+        task: HouseholdTaskEntity,
+        title: String,
+        description: String,
+        category: TaskCategory,
+        season: ColoradoSeason?,
+        systemId: Long?,
+        assignee: PartnerRole,
+        effortPoints: Int,
+        cadenceDays: Int,
+        auroraTip: String,
+        isQuietAfterBedtime: Boolean,
+        alternatesPartners: Boolean,
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onOpenSupplies: () -> Unit = {},
     onOpenWeeklyWins: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<HouseholdTaskEntity?>(null) }
     var handoffTargetTask by remember { mutableStateOf<HouseholdTaskEntity?>(null) }
     val systemNameById = remember(uiState.systems) {
         uiState.systems.associate { it.id to it.name }
@@ -460,7 +479,8 @@ fun TodayScreen(
                         onPickAnother = onPickForMe,
                         onSnoozeTomorrow = { onSnoozeTaskToTomorrow(spotlight) },
                         onRequestHandoff = { handoffTargetTask = spotlight },
-                        onAcknowledgeHandoff = { onAcknowledgeHandoff(spotlight) }
+                        onAcknowledgeHandoff = { onAcknowledgeHandoff(spotlight) },
+                        onLongPressEdit = { editingTask = spotlight }
                     )
                 }
             }
@@ -523,6 +543,7 @@ fun TodayScreen(
                         onSnoozeTomorrow = { onSnoozeTaskToTomorrow(task) },
                         onRequestHandoff = { handoffTargetTask = task },
                         onAcknowledgeHandoff = { onAcknowledgeHandoff(task) },
+                        onLongPressEdit = { editingTask = task },
                         onDelete = if (!uiState.preferences.isServerConnected || task.isTemporary) {
                             { onDeleteTask(task.id) }
                         } else {
@@ -586,6 +607,20 @@ fun TodayScreen(
             onConfirm = { note ->
                 onHandOffTask(pendingHandoff, note)
                 handoffTargetTask = null
+            }
+        )
+    }
+
+    val pendingEdit = editingTask
+    if (pendingEdit != null) {
+        EditTaskDialog(
+            task = pendingEdit,
+            preferences = uiState.preferences,
+            systems = uiState.systems,
+            onDismiss = { editingTask = null },
+            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, floor, isSurvival, steps ->
+                onUpdateTask(pendingEdit, title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, floor, isSurvival, steps)
+                editingTask = null
             }
         )
     }

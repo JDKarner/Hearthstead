@@ -241,6 +241,17 @@ export class HearthsteadStore {
         ip TEXT,
         detail TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS task_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_sync_id TEXT NOT NULL,
+        changed_at_ms INTEGER NOT NULL,
+        changed_by TEXT NOT NULL,
+        change_source TEXT NOT NULL,
+        change_summary TEXT NOT NULL DEFAULT '',
+        snapshot_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_revisions_task ON task_revisions(task_sync_id, id DESC);
     `);
 
     // Safe non-destructive migrations for existing SQLite databases
@@ -667,7 +678,7 @@ export class HearthsteadStore {
 
       // 2. Merge Household Tasks
       if (Array.isArray(push.tasks)) {
-        const findStmt = this.db.prepare('SELECT updated_at_ms FROM household_tasks WHERE sync_id = ?');
+        const findStmt = this.db.prepare('SELECT * FROM household_tasks WHERE sync_id = ?');
         const upsertStmt = this.db.prepare(`
           INSERT INTO household_tasks
             (sync_id, title, description, category, season, system_sync_id, assignee, effort_points,
@@ -710,32 +721,65 @@ export class HearthsteadStore {
           const incomingTs = Number(item.updatedAtMs || 0);
           const existing = findStmt.get(item.syncId);
           if (!existing || incomingTs > existing.updated_at_ms) {
+            const normItem = {
+              syncId: item.syncId,
+              title: String(item.title || '').slice(0, 160),
+              description: String(item.description || '').slice(0, 600),
+              category: String(item.category || 'WEEKLY_CHORE').slice(0, 40),
+              season: item.season ? String(item.season).slice(0, 20) : null,
+              systemSyncId: item.systemSyncId ? String(item.systemSyncId).slice(0, 64) : null,
+              assignee: String(item.assignee || 'UNASSIGNED').slice(0, 24),
+              effortPoints: Math.min(3, Math.max(1, Number(item.effortPoints || 1))),
+              cadenceDays: Math.max(1, Number(item.cadenceDays || 7)),
+              nextDueEpochDay: Number(item.nextDueEpochDay || 0),
+              lastCompletedEpochDay: item.lastCompletedEpochDay != null ? Number(item.lastCompletedEpochDay) : null,
+              auroraTip: String(item.auroraTip || '').slice(0, 600),
+              isSeasonalDoneThisCycle: Boolean(item.isSeasonalDoneThisCycle),
+              isQuietAfterBedtime: Boolean(item.isQuietAfterBedtime),
+              alternatesPartners: Boolean(item.alternatesPartners),
+              isTemporary: Boolean(item.isTemporary),
+              houseFloor: normalizeFloor(item.houseFloor),
+              isSurvivalEssential: Boolean(item.isSurvivalEssential),
+              microSteps: normalizeMicroSteps(item.microSteps),
+              handoffFrom: normalizeOptionalRole(item.handoffFrom),
+              handoffTo: normalizeOptionalRole(item.handoffTo),
+              handoffNote: String(item.handoffNote || '').trim().slice(0, 240),
+              handoffAtMs: item.handoffAtMs != null ? Number(item.handoffAtMs) : null,
+              updatedAtMs: incomingTs,
+              deletedAtMs: item.deletedAtMs ? Number(item.deletedAtMs) : null
+            };
+            if (existing) {
+              this._recordTaskRevision(existing, normItem, {
+                changedBy: user?.username || 'phone',
+                changeSource: 'phone_sync'
+              });
+            }
             upsertStmt.run(
-              item.syncId,
-              String(item.title || '').slice(0, 160),
-              String(item.description || '').slice(0, 600),
-              String(item.category || 'WEEKLY_CHORE').slice(0, 40),
-              item.season ? String(item.season).slice(0, 20) : null,
-              item.systemSyncId ? String(item.systemSyncId).slice(0, 64) : null,
-              String(item.assignee || 'UNASSIGNED').slice(0, 24),
-              Math.min(3, Math.max(1, Number(item.effortPoints || 1))),
-              Math.max(1, Number(item.cadenceDays || 7)),
-              Number(item.nextDueEpochDay || 0),
-              item.lastCompletedEpochDay != null ? Number(item.lastCompletedEpochDay) : null,
-              String(item.auroraTip || '').slice(0, 600),
-              item.isSeasonalDoneThisCycle ? 1 : 0,
-              item.isQuietAfterBedtime ? 1 : 0,
-              item.alternatesPartners ? 1 : 0,
-              item.isTemporary ? 1 : 0,
-              normalizeFloor(item.houseFloor),
-              item.isSurvivalEssential ? 1 : 0,
-              normalizeMicroSteps(item.microSteps),
-              normalizeOptionalRole(item.handoffFrom),
-              normalizeOptionalRole(item.handoffTo),
-              String(item.handoffNote || '').trim().slice(0, 240),
-              item.handoffAtMs != null ? Number(item.handoffAtMs) : null,
-              incomingTs,
-              item.deletedAtMs ? Number(item.deletedAtMs) : null,
+              normItem.syncId,
+              normItem.title,
+              normItem.description,
+              normItem.category,
+              normItem.season,
+              normItem.systemSyncId,
+              normItem.assignee,
+              normItem.effortPoints,
+              normItem.cadenceDays,
+              normItem.nextDueEpochDay,
+              normItem.lastCompletedEpochDay,
+              normItem.auroraTip,
+              normItem.isSeasonalDoneThisCycle ? 1 : 0,
+              normItem.isQuietAfterBedtime ? 1 : 0,
+              normItem.alternatesPartners ? 1 : 0,
+              normItem.isTemporary ? 1 : 0,
+              normItem.houseFloor,
+              normItem.isSurvivalEssential ? 1 : 0,
+              normItem.microSteps,
+              normItem.handoffFrom,
+              normItem.handoffTo,
+              normItem.handoffNote,
+              normItem.handoffAtMs,
+              normItem.updatedAtMs,
+              normItem.deletedAtMs,
               bumpRev()
             );
           }
@@ -1199,6 +1243,11 @@ export class HearthsteadStore {
       .all()
       .map((r) => this._mapSystemRow(r));
 
+    const revCountRows = this.db
+      .prepare('SELECT task_sync_id, COUNT(*) AS cnt FROM task_revisions GROUP BY task_sync_id')
+      .all();
+    const revCountMap = new Map(revCountRows.map((row) => [row.task_sync_id, Number(row.cnt || 0)]));
+
     const tasks = this.db
       .prepare(
         `SELECT * FROM household_tasks
@@ -1206,7 +1255,10 @@ export class HearthsteadStore {
          ORDER BY is_temporary DESC, next_due_epoch_day ASC, title ASC`
       )
       .all()
-      .map((r) => this._mapTaskRow(r));
+      .map((r) => ({
+        ...this._mapTaskRow(r),
+        revisionCount: revCountMap.get(r.sync_id) || 0
+      }));
 
     const toddlerChores = this.db
       .prepare('SELECT * FROM toddler_chores WHERE deleted_at_ms IS NULL ORDER BY title ASC')
@@ -1341,7 +1393,218 @@ export class HearthsteadStore {
     return this._mapTaskRow(row);
   }
 
-  adminUpdateTask(syncId, input, actor = 'admin') {
+  _describeTaskChanges(prev, next) {
+    const changes = [];
+    if (prev.title !== next.title) changes.push('title');
+    if ((prev.description || '') !== (next.description || '')) changes.push('description');
+    if (prev.category !== next.category) changes.push(`category (${prev.category} → ${next.category})`);
+    if ((prev.season || null) !== (next.season || null)) changes.push(`season (${prev.season || 'none'} → ${next.season || 'none'})`);
+    if ((prev.systemSyncId || null) !== (next.systemSyncId || null)) changes.push('linked system');
+    if (prev.assignee !== next.assignee) changes.push(`assignee (${prev.assignee} → ${next.assignee})`);
+    if (prev.effortPoints !== next.effortPoints) changes.push(`effort (${prev.effortPoints} → ${next.effortPoints} pt)`);
+    if (prev.cadenceDays !== next.cadenceDays) changes.push(`cadence (${prev.cadenceDays}d → ${next.cadenceDays}d)`);
+    if (prev.nextDueEpochDay !== next.nextDueEpochDay) changes.push('due date');
+    if ((prev.lastCompletedEpochDay ?? null) !== (next.lastCompletedEpochDay ?? null)) changes.push('completion state');
+    if ((prev.auroraTip || '') !== (next.auroraTip || '')) changes.push('homeowner tip');
+    if (Boolean(prev.isSeasonalDoneThisCycle) !== Boolean(next.isSeasonalDoneThisCycle)) changes.push('seasonal status');
+    if (Boolean(prev.isQuietAfterBedtime) !== Boolean(next.isQuietAfterBedtime)) changes.push('quiet-hours flag');
+    if (Boolean(prev.alternatesPartners) !== Boolean(next.alternatesPartners)) changes.push('alternating flag');
+    if (Boolean(prev.isTemporary) !== Boolean(next.isTemporary)) changes.push(next.isTemporary ? 'marked temporary' : 'made permanent');
+    if ((prev.houseFloor || 'WHOLE_HOME') !== (next.houseFloor || 'WHOLE_HOME')) changes.push(`floor (${prev.houseFloor} → ${next.houseFloor})`);
+    if (Boolean(prev.isSurvivalEssential) !== Boolean(next.isSurvivalEssential)) changes.push('survival essential flag');
+    if ((prev.microSteps || '') !== (next.microSteps || '')) changes.push('micro-steps');
+    if ((prev.handoffTo || null) !== (next.handoffTo || null) || (prev.handoffNote || '') !== (next.handoffNote || '')) {
+      changes.push('handoff');
+    }
+    if (Boolean(prev.deletedAtMs) !== Boolean(next.deletedAtMs)) {
+      changes.push(next.deletedAtMs ? 'archived/deleted' : 'restored');
+    }
+    return changes;
+  }
+
+  _recordTaskRevision(existingRow, nextMapped, { changedBy = 'admin', changeSource = 'admin_edit', summaryOverride = null } = {}) {
+    if (!existingRow) return false;
+    const prevMapped = this._mapTaskRow(existingRow);
+    const changes = nextMapped ? this._describeTaskChanges(prevMapped, nextMapped) : [];
+    if (!summaryOverride && changes.length === 0) return false;
+
+    const summary = String(
+      summaryOverride || `Changed ${changes.join(', ')}`
+    ).slice(0, 300);
+
+    this.db
+      .prepare(
+        `INSERT INTO task_revisions
+          (task_sync_id, changed_at_ms, changed_by, change_source, change_summary, snapshot_json)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        existingRow.sync_id,
+        Date.now(),
+        String(changedBy || 'admin').slice(0, 64),
+        String(changeSource || 'admin_edit').slice(0, 32),
+        summary,
+        JSON.stringify(prevMapped)
+      );
+
+    // Keep most recent 25 snapshots per task so SQLite stays compact
+    this.db
+      .prepare(
+        `DELETE FROM task_revisions
+         WHERE task_sync_id = ?
+           AND id NOT IN (
+             SELECT id FROM task_revisions
+             WHERE task_sync_id = ?
+             ORDER BY id DESC
+             LIMIT 25
+           )`
+      )
+      .run(existingRow.sync_id, existingRow.sync_id);
+    return true;
+  }
+
+  getTaskHistory(syncId) {
+    const taskRow = this.db
+      .prepare('SELECT * FROM household_tasks WHERE sync_id = ?')
+      .get(syncId);
+    if (!taskRow) return null;
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, task_sync_id, changed_at_ms, changed_by, change_source, change_summary, snapshot_json
+         FROM task_revisions
+         WHERE task_sync_id = ?
+         ORDER BY id DESC
+         LIMIT 25`
+      )
+      .all(syncId);
+
+    const revisions = rows.map((row) => {
+      let snapshot = null;
+      try {
+        snapshot = JSON.parse(row.snapshot_json);
+      } catch {
+        snapshot = null;
+      }
+      return {
+        id: row.id,
+        taskSyncId: row.task_sync_id,
+        changedAtMs: row.changed_at_ms,
+        changedBy: row.changed_by,
+        changeSource: row.change_source,
+        changeSummary: row.change_summary,
+        snapshot
+      };
+    });
+
+    return {
+      task: this._mapTaskRow(taskRow),
+      revisions
+    };
+  }
+
+  adminRevertTask(syncId, revisionId, actor = 'admin') {
+    const revNum = Number(revisionId);
+    if (!Number.isInteger(revNum) || revNum <= 0) {
+      throw new Error('Invalid revision ID');
+    }
+
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const existing = this.db
+        .prepare('SELECT * FROM household_tasks WHERE sync_id = ?')
+        .get(syncId);
+      if (!existing) {
+        this.db.exec('ROLLBACK;');
+        return null;
+      }
+
+      const revRow = this.db
+        .prepare('SELECT * FROM task_revisions WHERE id = ? AND task_sync_id = ?')
+        .get(revNum, syncId);
+      if (!revRow) {
+        this.db.exec('ROLLBACK;');
+        throw new Error('Revision snapshot not found for this task');
+      }
+
+      let snap;
+      try {
+        snap = JSON.parse(revRow.snapshot_json);
+      } catch {
+        this.db.exec('ROLLBACK;');
+        throw new Error('Stored revision snapshot is corrupted');
+      }
+
+      // Snapshot the current state first so even an accidental revert can be undone
+      this._recordTaskRevision(existing, snap, {
+        changedBy: actor,
+        changeSource: 'admin_revert',
+        summaryOverride: `Reverted to snapshot #${revRow.id}`
+      });
+
+      const now = Math.max(Date.now(), (existing.updated_at_ms || 0) + 1);
+      const rev = this.nextRevision();
+
+      this.db
+        .prepare(
+          `UPDATE household_tasks
+           SET title = ?, description = ?, category = ?, season = ?, system_sync_id = ?,
+               assignee = ?, effort_points = ?, cadence_days = ?, next_due_epoch_day = ?,
+               last_completed_epoch_day = ?, aurora_tip = ?, is_seasonal_done_this_cycle = ?,
+               is_quiet_after_bedtime = ?, alternates_partners = ?, is_temporary = ?,
+               house_floor = ?, is_survival_essential = ?, micro_steps = ?,
+               handoff_from = ?, handoff_to = ?, handoff_note = ?, handoff_at_ms = ?,
+               updated_at_ms = ?, deleted_at_ms = NULL, server_revision = ?
+           WHERE sync_id = ?`
+        )
+        .run(
+          String(snap.title || existing.title).slice(0, 160),
+          String(snap.description ?? '').slice(0, 600),
+          String(snap.category || 'WEEKLY_CHORE').slice(0, 40),
+          snap.season ? String(snap.season).slice(0, 20) : null,
+          snap.systemSyncId ? String(snap.systemSyncId).slice(0, 64) : null,
+          String(snap.assignee || 'UNASSIGNED').slice(0, 24),
+          Math.min(3, Math.max(1, Number(snap.effortPoints || 1))),
+          Math.max(1, Number(snap.cadenceDays || 7)),
+          Number(snap.nextDueEpochDay ?? existing.next_due_epoch_day),
+          snap.lastCompletedEpochDay != null ? Number(snap.lastCompletedEpochDay) : null,
+          String(snap.auroraTip ?? '').slice(0, 600),
+          snap.isSeasonalDoneThisCycle ? 1 : 0,
+          snap.isQuietAfterBedtime ? 1 : 0,
+          snap.alternatesPartners ? 1 : 0,
+          snap.isTemporary ? 1 : 0,
+          normalizeFloor(snap.houseFloor, 'WHOLE_HOME'),
+          snap.isSurvivalEssential ? 1 : 0,
+          normalizeMicroSteps(snap.microSteps),
+          normalizeOptionalRole(snap.handoffFrom),
+          normalizeOptionalRole(snap.handoffTo),
+          String(snap.handoffNote || '').trim().slice(0, 240),
+          snap.handoffAtMs != null ? Number(snap.handoffAtMs) : null,
+          now,
+          rev,
+          syncId
+        );
+
+      this.logAudit(
+        'task_reverted',
+        actor,
+        null,
+        `Reverted task "${String(snap.title || existing.title)}" to revision #${revRow.id}`
+      );
+
+      this.db.exec('COMMIT;');
+      const updated = this.db.prepare('SELECT * FROM household_tasks WHERE sync_id = ?').get(syncId);
+      return {
+        task: this._mapTaskRow(updated),
+        serverRevision: this.getServerRevision()
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  adminUpdateTask(syncId, input, actor = 'admin', options = {}) {
     const existing = this.db
       .prepare('SELECT * FROM household_tasks WHERE sync_id = ? AND deleted_at_ms IS NULL')
       .get(syncId);
@@ -1350,6 +1613,33 @@ export class HearthsteadStore {
     const clean = this._validateTaskInput(input, existing);
     const now = Math.max(Date.now(), existing.updated_at_ms + 1);
     const rev = this.nextRevision();
+
+    const nextMapped = {
+      ...this._mapTaskRow(existing),
+      title: clean.title,
+      description: clean.description,
+      category: clean.category,
+      season: clean.season,
+      systemSyncId: clean.systemSyncId,
+      assignee: clean.assignee,
+      effortPoints: clean.effortPoints,
+      cadenceDays: clean.cadenceDays,
+      nextDueEpochDay: clean.nextDueEpochDay,
+      auroraTip: clean.auroraTip,
+      isSeasonalDoneThisCycle: Boolean(clean.isSeasonalDoneThisCycle),
+      isQuietAfterBedtime: Boolean(clean.isQuietAfterBedtime),
+      alternatesPartners: Boolean(clean.alternatesPartners),
+      isTemporary: Boolean(clean.isTemporary),
+      houseFloor: clean.houseFloor,
+      isSurvivalEssential: Boolean(clean.isSurvivalEssential),
+      microSteps: clean.microSteps
+    };
+
+    this._recordTaskRevision(existing, nextMapped, {
+      changedBy: actor,
+      changeSource: options.changeSource || 'admin_edit',
+      summaryOverride: options.summaryOverride || null
+    });
 
     this.db
       .prepare(
@@ -1390,7 +1680,12 @@ export class HearthsteadStore {
   }
 
   adminPromoteTask(syncId, input = {}, actor = 'admin') {
-    const promoted = this.adminUpdateTask(syncId, { ...input, isTemporary: false }, actor);
+    const promoted = this.adminUpdateTask(
+      syncId,
+      { ...input, isTemporary: false },
+      actor,
+      { changeSource: 'admin_promote' }
+    );
     if (promoted) {
       this.logAudit(
         'task_promoted',
@@ -1409,6 +1704,11 @@ export class HearthsteadStore {
     if (!existing) return false;
     const now = Math.max(Date.now(), existing.updated_at_ms + 1);
     const rev = this.nextRevision();
+    this._recordTaskRevision(existing, null, {
+      changedBy: actor,
+      changeSource: 'admin_delete',
+      summaryOverride: 'Deleted task'
+    });
     this.db
       .prepare('UPDATE household_tasks SET deleted_at_ms = ?, updated_at_ms = ?, server_revision = ? WHERE sync_id = ?')
       .run(now, now, rev, syncId);
@@ -2140,6 +2440,7 @@ export class HearthsteadStore {
     try {
       this.db.exec(`
         DELETE FROM task_completion_events;
+        DELETE FROM task_revisions;
         DELETE FROM service_logs;
         DELETE FROM supply_items;
         DELETE FROM toddler_chores;

@@ -65,6 +65,7 @@ import com.example.data.model.ColoradoSeason
 import com.example.data.model.HomeSystemEntity
 import com.example.data.model.HouseFloor
 import com.example.data.model.HouseholdPreferences
+import com.example.data.model.HouseholdTaskEntity
 import com.example.data.model.PartnerRole
 import com.example.data.model.SystemCondition
 import com.example.data.model.TaskCategory
@@ -439,6 +440,341 @@ fun AddTaskDialog(
                 modifier = Modifier.testTag("confirm_add_task_button")
             ) {
                 Text(if (isTemporary) "Add Temp Task" else "Save Task")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EditTaskDialog(
+    task: HouseholdTaskEntity,
+    preferences: HouseholdPreferences,
+    systems: List<HomeSystemEntity>,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        title: String,
+        description: String,
+        category: TaskCategory,
+        season: ColoradoSeason?,
+        systemId: Long?,
+        assignee: PartnerRole,
+        effortPoints: Int,
+        cadenceDays: Int,
+        auroraTip: String,
+        isQuietAfterBedtime: Boolean,
+        alternatesPartners: Boolean,
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
+    ) -> Unit
+) {
+    var title by remember(task.id) { mutableStateOf(task.title) }
+    var description by remember(task.id) { mutableStateOf(task.description) }
+    var category by remember(task.id) { mutableStateOf(task.category) }
+    var season by remember(task.id) { mutableStateOf(task.season) }
+    var selectedSystemId by remember(task.id) { mutableStateOf(task.systemId) }
+    var houseFloor by remember(task.id) { mutableStateOf(task.houseFloor) }
+    var assignee by remember(task.id) { mutableStateOf(task.assignee) }
+    var effortPoints by remember(task.id) { mutableIntStateOf(task.effortPoints.coerceIn(1, 3)) }
+    var cadenceInput by remember(task.id) { mutableStateOf(task.cadenceDays.coerceAtLeast(1).toString()) }
+    var auroraTip by remember(task.id) { mutableStateOf(task.auroraTip) }
+    var isQuietAfterBedtime by remember(task.id) { mutableStateOf(task.isQuietAfterBedtime) }
+    var alternatesPartners by remember(task.id) { mutableStateOf(task.alternatesPartners) }
+    var isSurvivalEssential by remember(task.id) { mutableStateOf(task.isSurvivalEssential) }
+    var microSteps by remember(task.id) { mutableStateOf(task.microSteps) }
+    var showError by remember(task.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("edit_task_dialog"),
+        title = {
+            Text(
+                text = "Edit Task",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (preferences.isServerConnected) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Edits sync to all family phones. Previous states are saved automatically in the LAN Admin WebUI in case a change needs to be reverted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = {
+                        title = it
+                        if (showError && it.isNotBlank()) showError = false
+                    },
+                    label = { Text("Task title *") },
+                    isError = showError,
+                    supportingText = if (showError) {
+                        { Text("Please enter a short task name") }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_task_title_input")
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Quick instructions (optional)") },
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_task_description_input")
+                )
+
+                Text("Category", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TaskCategory.entries.forEach { option ->
+                        FilterChip(
+                            selected = category == option,
+                            onClick = {
+                                category = option
+                                if (option == TaskCategory.SEASONAL_AURORA && season == null) {
+                                    season = ColoradoSeason.FALL
+                                } else if (option != TaskCategory.SEASONAL_AURORA) {
+                                    season = null
+                                }
+                            },
+                            label = { Text(option.displayName) }
+                        )
+                    }
+                }
+
+                if (category == TaskCategory.SEASONAL_AURORA) {
+                    Text("Aurora Season", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ColoradoSeason.entries.forEach { s ->
+                            FilterChip(
+                                selected = season == s,
+                                onClick = { season = s },
+                                label = { Text(s.displayName) }
+                            )
+                        }
+                    }
+                }
+
+                if ((category == TaskCategory.SYSTEM_MAINTENANCE || selectedSystemId != null) && systems.isNotEmpty()) {
+                    Text("Link to Home System (optional)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        systems.forEach { sys ->
+                            FilterChip(
+                                selected = selectedSystemId == sys.id,
+                                onClick = {
+                                    selectedSystemId = if (selectedSystemId == sys.id) null else sys.id
+                                },
+                                label = { Text(sys.name) }
+                            )
+                        }
+                    }
+                }
+
+                Text("House Level / Floor", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HouseFloor.entries.forEach { floor ->
+                        FilterChip(
+                            selected = houseFloor == floor,
+                            onClick = { houseFloor = floor },
+                            label = { Text(floor.shortLabel) }
+                        )
+                    }
+                }
+
+                Text("Assign to", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val assignableRoles = if (!preferences.youngChildHelperEnabled || preferences.effectiveRole == PartnerRole.CHILD || assignee == PartnerRole.CHILD) {
+                        PartnerRole.entries
+                    } else {
+                        listOf(PartnerRole.PARTNER_1, PartnerRole.PARTNER_2, PartnerRole.UNASSIGNED)
+                    }
+                    assignableRoles.forEach { role ->
+                        FilterChip(
+                            selected = assignee == role,
+                            onClick = { assignee = role },
+                            label = { Text(preferences.displayNameFor(role)) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Quiet after bedtime",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Safe to do on weeknights while child sleeps",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isQuietAfterBedtime,
+                        onCheckedChange = { isQuietAfterBedtime = it },
+                        modifier = Modifier.testTag("edit_task_quiet_switch")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Low-Battery Survival Essential",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Stays visible during Low-Battery Day mode",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isSurvivalEssential,
+                        onCheckedChange = { isSurvivalEssential = it },
+                        modifier = Modifier.testTag("edit_task_survival_switch")
+                    )
+                }
+
+                if (!task.isTemporary) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Alternate ${preferences.displayNameFor(PartnerRole.PARTNER_1)} & ${preferences.displayNameFor(PartnerRole.PARTNER_2)}",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Text(
+                                text = "Automatically flips to the other partner after completion",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = alternatesPartners,
+                            onCheckedChange = { alternatesPartners = it },
+                            modifier = Modifier.testTag("edit_task_alternates_switch")
+                        )
+                    }
+                }
+
+                Text("Effort Weight (for Weekly Balance)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1 to "Quick (1)", 2 to "Medium (2)", 3 to "Heavy (3)").forEach { (pts, label) ->
+                        FilterChip(
+                            selected = effortPoints == pts,
+                            onClick = { effortPoints = pts },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                if (!task.isTemporary) {
+                    OutlinedTextField(
+                        value = cadenceInput,
+                        onValueChange = { cadenceInput = it.filter { c -> c.isDigit() } },
+                        label = { Text("Repeat every (days)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_task_cadence_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = microSteps,
+                    onValueChange = { microSteps = it },
+                    label = { Text("Micro-Step Checklist (optional, 1 per line)") },
+                    placeholder = { Text("Grab basket\nSweep flat surfaces\nReturn obvious items") },
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_task_micro_steps_input")
+                )
+
+                OutlinedTextField(
+                    value = auroraTip,
+                    onValueChange = { auroraTip = it },
+                    label = { Text("Homeowner tip or reminder (optional)") },
+                    maxLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_task_tip_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isBlank()) {
+                        showError = true
+                    } else {
+                        val cadence = cadenceInput.toIntOrNull()?.coerceAtLeast(1) ?: task.cadenceDays.coerceAtLeast(1)
+                        onConfirm(
+                            title,
+                            description,
+                            category,
+                            season,
+                            selectedSystemId,
+                            assignee,
+                            effortPoints,
+                            cadence,
+                            auroraTip,
+                            isQuietAfterBedtime,
+                            if (task.isTemporary) false else alternatesPartners,
+                            houseFloor,
+                            isSurvivalEssential,
+                            microSteps
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("confirm_edit_task_button")
+            ) {
+                Text("Save Changes")
             }
         },
         dismissButton = {

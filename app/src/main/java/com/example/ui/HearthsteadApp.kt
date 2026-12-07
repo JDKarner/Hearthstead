@@ -282,6 +282,7 @@ fun HearthsteadApp(
                                 onOpenSettings = { showSettingsDialog = true },
                                 onHandOffTask = viewModel::handOffTask,
                                 onAcknowledgeHandoff = viewModel::acknowledgeHandoff,
+                                onUpdateTask = viewModel::updateTask,
                                 onOpenSupplies = { navController.navigate(ROUTE_SUPPLIES) },
                                 onOpenWeeklyWins = { navController.navigate(ROUTE_WEEKLY_WINS) }
                             )
@@ -294,6 +295,7 @@ fun HearthsteadApp(
                                 onCycleAssignee = viewModel::cycleTaskAssignee,
                                 onResetSeason = viewModel::resetSeasonChecklist,
                                 onAddSeasonalTask = viewModel::addTask,
+                                onUpdateTask = viewModel::updateTask,
                                 onRefresh = viewModel::refreshFromServer
                             )
                         }
@@ -327,6 +329,7 @@ fun HearthsteadApp(
                                 onDeleteServiceLog = viewModel::deleteServiceLog,
                                 onCompleteTask = { viewModel.completeTask(it) },
                                 onCycleAssignee = viewModel::cycleTaskAssignee,
+                                onUpdateTask = viewModel::updateTask,
                                 onToggleSupplyRestock = viewModel::toggleSupplyRestock,
                                 onAddSupply = viewModel::addSupplyItem
                             )

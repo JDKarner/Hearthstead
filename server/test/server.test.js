@@ -1193,5 +1193,142 @@ test('admin full catalog reset re-seeds master catalog, increments catalogEpoch,
   }
 });
 
+test('records task revision history on phone/admin edits and reverts accidental changes cleanly', async () => {
+  const store = new HearthsteadStore(':memory:');
+  store.seedMasterCatalogIfEmpty();
+  const syncServer = createSyncServer({ store, trustProxy: false });
+  const adminServer = createAdminServer({
+    store,
+    adminPasswordEnv: 'HistoryAdminPass2026!',
+    runCveScanFn: async () => ({
+      checkedAtMs: Date.now(),
+      nodeVersion: process.version,
+      componentsCount: 2,
+      npmDependenciesCount: 0,
+      recommendedAction: 'NONE',
+      summary: 'OK',
+      findings: [],
+      errors: []
+    })
+  });
+
+  const syncUrl = await startServer(syncServer);
+  const adminUrl = await startServer(adminServer);
+
+  try {
+    const loginRes = await fetch(`${adminUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'HistoryAdminPass2026!' })
+    }).then((r) => r.json());
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginRes.token}`
+    };
+
+    const p1 = await fetch(`${adminUrl}/admin/api/users`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ username: 'Joshua', role: 'PARTNER_1' })
+    }).then((r) => r.json());
+
+    // Grab an existing master catalog task
+    const catalogBefore = await fetch(`${adminUrl}/admin/api/catalog`, { headers: authHeaders }).then((r) => r.json());
+    const target = catalogBefore.tasks[0];
+    assert.ok(target);
+    assert.equal(target.revisionCount, 0);
+    const originalTitle = target.title;
+    const originalCadence = target.cadenceDays;
+    const originalAssignee = target.assignee;
+
+    // Phone accidentally edits title, cadence, and assignee via press-and-hold edit + sync
+    const accidentalTs = Math.max(Date.now(), target.updatedAtMs + 5000);
+    const phoneEditRes = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p1.secretKey}` },
+      body: JSON.stringify({
+        lastSyncedRevision: 0,
+        push: {
+          tasks: [
+            {
+              ...target,
+              title: 'Accidental Garbled Edit',
+              cadenceDays: 99,
+              assignee: originalAssignee === 'PARTNER_1' ? 'PARTNER_2' : 'PARTNER_1',
+              updatedAtMs: accidentalTs
+            }
+          ]
+        }
+      })
+    }).then((r) => r.json());
+    const revAfterPhoneEdit = phoneEditRes.serverRevision;
+
+    // Admin catalog now shows revisionCount === 1 on the edited task
+    const catalogAfterPhone = await fetch(`${adminUrl}/admin/api/catalog`, { headers: authHeaders }).then((r) => r.json());
+    const editedInCatalog = catalogAfterPhone.tasks.find((t) => t.syncId === target.syncId);
+    assert.equal(editedInCatalog.title, 'Accidental Garbled Edit');
+    assert.equal(editedInCatalog.cadenceDays, 99);
+    assert.equal(editedInCatalog.revisionCount, 1);
+
+    // Admin fetches history for the task
+    const historyRes = await fetch(`${adminUrl}/admin/api/tasks/${encodeURIComponent(target.syncId)}/history`, {
+      headers: authHeaders
+    });
+    assert.equal(historyRes.status, 200);
+    const historyBody = await historyRes.json();
+    assert.equal(historyBody.task.title, 'Accidental Garbled Edit');
+    assert.equal(historyBody.revisions.length, 1);
+    const revEntry = historyBody.revisions[0];
+    assert.equal(revEntry.changedBy, 'Joshua');
+    assert.equal(revEntry.changeSource, 'phone_sync');
+    assert.match(revEntry.changeSummary, /title/);
+    assert.match(revEntry.changeSummary, /cadence/);
+    assert.equal(revEntry.snapshot.title, originalTitle);
+    assert.equal(revEntry.snapshot.cadenceDays, originalCadence);
+    assert.equal(revEntry.snapshot.assignee, originalAssignee);
+
+    // Admin reverts back to the pre-accident snapshot
+    const revertRes = await fetch(
+      `${adminUrl}/admin/api/tasks/${encodeURIComponent(target.syncId)}/revert/${revEntry.id}`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({})
+      }
+    );
+    assert.equal(revertRes.status, 200);
+    const revertBody = await revertRes.json();
+    assert.equal(revertBody.task.title, originalTitle);
+    assert.equal(revertBody.task.cadenceDays, originalCadence);
+    assert.equal(revertBody.task.assignee, originalAssignee);
+    assert.ok(revertBody.task.updatedAtMs > accidentalTs, 'Reverted task updatedAtMs must beat phone timestamp for LWW');
+    assert.ok(revertBody.serverRevision > revAfterPhoneEdit);
+
+    // History now has 2 snapshots (pre-revert state was also preserved)
+    const historyAfterRevert = await fetch(`${adminUrl}/admin/api/tasks/${encodeURIComponent(target.syncId)}/history`, {
+      headers: authHeaders
+    }).then((r) => r.json());
+    assert.equal(historyAfterRevert.revisions.length, 2);
+    assert.equal(historyAfterRevert.revisions[0].changeSource, 'admin_revert');
+    assert.equal(historyAfterRevert.revisions[0].snapshot.title, 'Accidental Garbled Edit');
+
+    // Phone pulls delta since revAfterPhoneEdit and receives the reverted original task
+    const phonePullAfterRevert = await fetch(`${syncUrl}/api/v1/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p1.secretKey}` },
+      body: JSON.stringify({ lastSyncedRevision: revAfterPhoneEdit, push: {} })
+    }).then((r) => r.json());
+    const pulledReverted = phonePullAfterRevert.pull.tasks.find((t) => t.syncId === target.syncId);
+    assert.ok(pulledReverted);
+    assert.equal(pulledReverted.title, originalTitle);
+    assert.equal(pulledReverted.cadenceDays, originalCadence);
+    assert.equal(pulledReverted.assignee, originalAssignee);
+  } finally {
+    await stopServer(syncServer);
+    await stopServer(adminServer);
+    store.close();
+  }
+});
+
 
 

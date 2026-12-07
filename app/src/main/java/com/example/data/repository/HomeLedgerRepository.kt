@@ -403,6 +403,56 @@ class HomeLedgerRepository(
         )
     }
 
+    suspend fun updateTask(
+        task: HouseholdTaskEntity,
+        title: String,
+        description: String,
+        category: TaskCategory,
+        season: ColoradoSeason?,
+        systemId: Long?,
+        assignee: PartnerRole,
+        effortPoints: Int,
+        cadenceDays: Int,
+        auroraTip: String,
+        isQuietAfterBedtime: Boolean,
+        alternatesPartners: Boolean,
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
+    ) {
+        val current = taskDao.getTaskById(task.id) ?: task
+        val cleanedMicroSteps = microSteps.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        val resolvedSeason = if (category == TaskCategory.SEASONAL_AURORA) {
+            season ?: current.season ?: ColoradoSeason.SPRING
+        } else {
+            null
+        }
+        val nowMs = maxOf(System.currentTimeMillis(), current.updatedAtMs + 1L)
+        taskDao.updateTask(
+            current.copy(
+                title = title.trim(),
+                description = description.trim(),
+                category = category,
+                season = resolvedSeason,
+                systemId = systemId,
+                assignee = assignee,
+                effortPoints = effortPoints.coerceIn(1, 3),
+                cadenceDays = cadenceDays.coerceAtLeast(1),
+                auroraTip = auroraTip.trim(),
+                isQuietAfterBedtime = isQuietAfterBedtime,
+                alternatesPartners = if (current.isTemporary) false else alternatesPartners,
+                houseFloor = houseFloor,
+                isSurvivalEssential = isSurvivalEssential,
+                microSteps = cleanedMicroSteps,
+                updatedAtMs = nowMs,
+                needsSync = true
+            )
+        )
+    }
+
     suspend fun deleteTask(taskId: Long) {
         taskDao.softDeleteTaskById(taskId, System.currentTimeMillis())
     }

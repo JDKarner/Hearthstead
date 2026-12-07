@@ -54,14 +54,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import com.example.R
+import com.example.data.model.ColoradoSeason
 import com.example.data.model.HomeSystemEntity
+import com.example.data.model.HouseFloor
 import com.example.data.model.HouseholdPreferences
 import com.example.data.model.HouseholdTaskEntity
+import com.example.data.model.PartnerRole
 import com.example.data.model.ServiceLogEntity
 import com.example.data.model.SupplyCategory
 import com.example.data.model.SupplyItemEntity
+import com.example.data.model.TaskCategory
 import com.example.ui.components.AddServiceLogDialog
 import com.example.ui.components.AddSupplyDialog
+import com.example.ui.components.EditTaskDialog
 import com.example.ui.components.EmptyCraftsmanCard
 import com.example.ui.components.FloorBadge
 import com.example.ui.components.ReceiptLightboxDialog
@@ -93,6 +98,23 @@ fun SystemDetailScreen(
     onDeleteServiceLog: (Long) -> Unit,
     onCompleteTask: (HouseholdTaskEntity) -> Unit,
     onCycleAssignee: (HouseholdTaskEntity) -> Unit,
+    onUpdateTask: (
+        task: HouseholdTaskEntity,
+        title: String,
+        description: String,
+        category: TaskCategory,
+        season: ColoradoSeason?,
+        systemId: Long?,
+        assignee: PartnerRole,
+        effortPoints: Int,
+        cadenceDays: Int,
+        auroraTip: String,
+        isQuietAfterBedtime: Boolean,
+        alternatesPartners: Boolean,
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onToggleSupplyRestock: (SupplyItemEntity) -> Unit,
     onAddSupply: (
         name: String,
@@ -108,6 +130,7 @@ fun SystemDetailScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var showAddLogDialog by remember { mutableStateOf(false) }
     var showAddSupplyDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<HouseholdTaskEntity?>(null) }
     var previewReceiptLog by remember { mutableStateOf<ServiceLogEntity?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -281,7 +304,8 @@ fun SystemDetailScreen(
                         todayEpochDay = todayEpochDay,
                         systemName = null,
                         onComplete = { onCompleteTask(task) },
-                        onCycleAssignee = { onCycleAssignee(task) }
+                        onCycleAssignee = { onCycleAssignee(task) },
+                        onLongPressEdit = { editingTask = task }
                     )
                 }
             }
@@ -516,6 +540,20 @@ fun SystemDetailScreen(
             title = activeReceipt.summary,
             receiptPhotoBase64 = activeReceipt.receiptPhotoBase64,
             onDismiss = { previewReceiptLog = null }
+        )
+    }
+
+    val pendingTaskEdit = editingTask
+    if (pendingTaskEdit != null) {
+        EditTaskDialog(
+            task = pendingTaskEdit,
+            preferences = preferences,
+            systems = allSystems,
+            onDismiss = { editingTask = null },
+            onConfirm = { title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, floor, isSurvival, steps ->
+                onUpdateTask(pendingTaskEdit, title, desc, cat, season, sysId, assignee, effort, cadence, tip, isQuiet, alternates, floor, isSurvival, steps)
+                editingTask = null
+            }
         )
     }
 }

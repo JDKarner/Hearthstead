@@ -285,6 +285,20 @@ export function createAdminServer({
         return sendJson(res, 200, { task, serverRevision: store.getServerRevision() });
       }
 
+      const taskHistoryMatch = /^\/admin\/api\/tasks\/([A-Za-z0-9._-]+)\/history$/.exec(pathname);
+      if (method === 'GET' && taskHistoryMatch) {
+        const history = store.getTaskHistory(taskHistoryMatch[1]);
+        if (!history) return sendJson(res, 404, { error: 'not_found', message: 'Task not found.' });
+        return sendJson(res, 200, history);
+      }
+
+      const taskRevertMatch = /^\/admin\/api\/tasks\/([A-Za-z0-9._-]+)\/revert\/([0-9]+)$/.exec(pathname);
+      if (method === 'POST' && taskRevertMatch) {
+        const result = store.adminRevertTask(taskRevertMatch[1], Number(taskRevertMatch[2]), 'admin');
+        if (!result) return sendJson(res, 404, { error: 'not_found', message: 'Task not found.' });
+        return sendJson(res, 200, result);
+      }
+
       const taskMatch = /^\/admin\/api\/tasks\/([A-Za-z0-9._-]+)$/.exec(pathname);
       if (method === 'PUT' && taskMatch) {
         const body = await readJsonBody(req);

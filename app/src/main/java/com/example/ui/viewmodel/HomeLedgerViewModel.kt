@@ -637,6 +637,47 @@ class HomeLedgerViewModel(
         }
     }
 
+    fun updateTask(
+        task: HouseholdTaskEntity,
+        title: String,
+        description: String,
+        category: TaskCategory,
+        season: ColoradoSeason?,
+        systemId: Long?,
+        assignee: PartnerRole,
+        effortPoints: Int,
+        cadenceDays: Int,
+        auroraTip: String,
+        isQuietAfterBedtime: Boolean,
+        alternatesPartners: Boolean,
+        houseFloor: HouseFloor,
+        isSurvivalEssential: Boolean,
+        microSteps: String
+    ) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            repository.updateTask(
+                task = task,
+                title = title,
+                description = description,
+                category = category,
+                season = season,
+                systemId = systemId,
+                assignee = assignee,
+                effortPoints = effortPoints,
+                cadenceDays = cadenceDays,
+                auroraTip = auroraTip,
+                isQuietAfterBedtime = isQuietAfterBedtime,
+                alternatesPartners = alternatesPartners,
+                houseFloor = houseFloor,
+                isSurvivalEssential = isSurvivalEssential,
+                microSteps = microSteps
+            )
+            _statusMessage.value = "Updated \"${title.trim()}\""
+            triggerDebouncedSync()
+        }
+    }
+
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
             repository.deleteTask(taskId)

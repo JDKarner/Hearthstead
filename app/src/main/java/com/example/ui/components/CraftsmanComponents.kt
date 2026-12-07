@@ -6,9 +6,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +77,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -531,7 +535,7 @@ fun LowBatteryBanner(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun FocusSpotlightCard(
     task: HouseholdTaskEntity,
@@ -544,17 +548,35 @@ fun FocusSpotlightCard(
     onSnoozeTomorrow: () -> Unit,
     onRequestHandoff: (() -> Unit)? = null,
     onAcknowledgeHandoff: (() -> Unit)? = null,
+    onLongPressEdit: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val microSteps = remember(task.microSteps) { task.parsedMicroSteps() }
     var checkedSteps by remember(task.id, task.microSteps) { mutableStateOf(emptySet<Int>()) }
     val isDueOrOverdue = task.nextDueEpochDay <= todayEpochDay
+    val haptics = LocalHapticFeedback.current
+    val cardShape = MaterialTheme.shapes.large
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .clip(cardShape)
+            .then(
+                if (onLongPressEdit != null) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClickLabel = "Edit task",
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressEdit()
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .testTag("focus_spotlight_card"),
-        shape = MaterialTheme.shapes.large,
+        shape = cardShape,
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
     ) {
@@ -1057,7 +1079,7 @@ private fun PartnerPointsLegend(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TaskCard(
     task: HouseholdTaskEntity,
@@ -1070,6 +1092,7 @@ fun TaskCard(
     onSnoozeTomorrow: (() -> Unit)? = null,
     onRequestHandoff: (() -> Unit)? = null,
     onAcknowledgeHandoff: (() -> Unit)? = null,
+    onLongPressEdit: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var tipExpanded by remember(task.id) { mutableStateOf(false) }
@@ -1079,12 +1102,29 @@ fun TaskCard(
     val isOverdue = task.nextDueEpochDay < todayEpochDay
     val isDueToday = task.nextDueEpochDay == todayEpochDay
     val dueText = DateUtils.formatDueLabel(task.nextDueEpochDay, todayEpochDay)
+    val haptics = LocalHapticFeedback.current
+    val cardShape = MaterialTheme.shapes.medium
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .clip(cardShape)
+            .then(
+                if (onLongPressEdit != null) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClickLabel = "Edit task",
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressEdit()
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .testTag("task_card_${task.id}"),
-        shape = MaterialTheme.shapes.medium,
+        shape = cardShape,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 1.dp,

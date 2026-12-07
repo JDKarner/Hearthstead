@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { HearthsteadStore } from '../src/db.js';
 import { createSyncServer } from '../src/syncServer.js';
 import { createAdminServer } from '../src/adminServer.js';
@@ -677,6 +683,80 @@ test('syncs supply restock items, service log vendor/receipt photos, and task ha
     await stopServer(syncServer);
     await stopServer(adminServer);
     store.close();
+  }
+});
+
+async function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+test('src/index.js entrypoint boots cleanly, serves health & admin endpoints, and shuts down on SIGTERM', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hearthstead-boot-'));
+  const syncPort = await getFreePort();
+  const adminPort = await getFreePort();
+  const indexPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/index.js');
+
+  const child = spawn(process.execPath, [indexPath], {
+    env: {
+      ...process.env,
+      DATA_DIR: tmpDir,
+      SYNC_HOST: '127.0.0.1',
+      SYNC_PORT: String(syncPort),
+      ADMIN_HOST: '127.0.0.1',
+      ADMIN_PORT: String(adminPort),
+      TRUST_PROXY: 'true'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+
+  try {
+    // Wait until /api/v1/health responds 200 (or fail early if process exits)
+    let healthOk = false;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      if (child.exitCode !== null) {
+        assert.fail(`Server exited prematurely with code ${child.exitCode}: ${stderr}`);
+      }
+      try {
+        const res = await fetch(`http://127.0.0.1:${syncPort}/api/v1/health`);
+        if (res.status === 200) {
+          const body = await res.json();
+          assert.equal(body.status, 'ok');
+          healthOk = true;
+          break;
+        }
+      } catch {
+        // Still booting
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(healthOk, `Sync health endpoint did not become ready. stderr: ${stderr}`);
+
+    const adminRes = await fetch(`http://127.0.0.1:${adminPort}/`);
+    assert.equal(adminRes.status, 200);
+
+    // Verify clean SIGTERM shutdown
+    const exitCode = await new Promise((resolve) => {
+      child.once('exit', (code) => resolve(code));
+      child.kill('SIGTERM');
+    });
+    assert.equal(exitCode, 0);
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGKILL');
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

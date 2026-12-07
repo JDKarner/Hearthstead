@@ -27,7 +27,7 @@ if (minted.length > 0) {
 
 const runCveScanFn = () => runCveSecurityScan({ serverRootDir: SERVER_ROOT });
 
-const syncServer = createSyncServer({ store, trustProxy });
+const syncServer = createSyncServer({ store, trustProxy: TRUST_PROXY });
 const adminServer = createAdminServer({
   store,
   adminPasswordEnv: process.env.ADMIN_PASSWORD || '',

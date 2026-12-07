@@ -1,6 +1,6 @@
 # Hearthstead Self-Hosted Sync Server (Unraid & Docker)
 
-Lightweight, zero-dependency Node.js 22 + built-in SQLite (`node:sqlite`) backend for syncing Hearthstead across family phones while maintaining full offline access during internet outages or server maintenance.
+Lightweight, zero-dependency Node.js 26 Active LTS + built-in SQLite (`node:sqlite`) backend for syncing Hearthstead across family phones while maintaining full offline access during internet outages or server maintenance.
 
 > See the root [`README.md`](../README.md) for Android app build instructions, full environment variable reference, and phone pairing steps.
 

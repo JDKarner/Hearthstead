@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:26-trixie-slim
 
 ENV NODE_ENV=production \
     DATA_DIR=/data \

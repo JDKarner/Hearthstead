@@ -5,7 +5,7 @@ Hearthstead is an offline-first Android app and self-hosted Unraid/Docker sync s
 ## Architecture
 
 - **Android App (`/app`)**: Kotlin, Jetpack Compose (Material 3), Room (local SQLite offline cache), DataStore, and Retrofit/OkHttp/Moshi sync client. Works completely offline during internet outages or server maintenance and syncs automatically on open, pull-to-refresh, and changes.
-- **Self-Hosted Sync Server (`/server`)**: Zero-dependency Node.js 22 + built-in `node:sqlite` Docker container with strict dual-port isolation:
+- **Self-Hosted Sync Server (`/server`)**: Zero-dependency Node.js 26 Active LTS + built-in `node:sqlite` Docker container with strict dual-port isolation:
 
 | Port | Purpose | Network Scope |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ export KEY_PASSWORD="your-key-password"
 4. **Connect Each Phone**:
    - In the Android app, tap the **Cloud Sync** icon (or **Settings → Connect Self-Hosted Server**).
    - Enter your HTTPS sync URL (e.g., `https://hearthstead.yourdomain.com`) and that person's secret key.
-   - Tap **Verify & Connect**. The phone locks its active role to that key's user, uploads any initial catalog rows, and syncs on resume, pull-to-refresh, and every change.
+   - Tap **Verify & Connect**. The phone locks its active role to that key's user, replaces its offline starter data with the server's master catalog, and syncs on resume, pull-to-refresh, and every change.
 5. **Curate Chores, Systems & Temp Tasks** (*Chores & Maintenance*, *Home Systems*, *Helper Chores* tabs):
    - Add, edit, reschedule, or remove any recurring chore, Home System, or Helper chore in the Admin WebUI—changes sync to all phones on the next sync.
    - Tasks created on connected phones start as one-off **Temporary Tasks** (`Temp` badge) that archive when completed. They appear in the **Phone-Added Temporary Queue** in the Admin WebUI, where clicking **Make Permanent & Schedule** converts them into recurring items.
@@ -141,7 +141,7 @@ export KEY_PASSWORD="your-key-password"
 All persistent server state lives in `/data/hearthstead.db` (plus SQLite `-wal`/`-shm` files when running). Back up your mapped `APP_DATA_PATH` folder (e.g., `/mnt/user/appdata/hearthstead`) using your usual Unraid/host backup schedule.
 
 ### Running Server Locally & Testing
-Requires **Node.js 22+**:
+Requires **Node.js 26+** (Active LTS):
 ```bash
 # Run server unit & integration tests
 node --test server/test/server.test.js

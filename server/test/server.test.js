@@ -29,12 +29,12 @@ test('dual-port isolation, admin setup, key rotation, lockout, maintenance 503, 
 
   const mockCveScan = async () => ({
     checkedAtMs: Date.now(),
-    nodeVersion: 'v22.0.0',
+    nodeVersion: 'v26.0.0',
     componentsCount: 3,
     npmDependenciesCount: 0,
     recommendedAction: 'SHUTDOWN_AND_UPDATE',
     summary: 'Mock high severity release',
-    findings: [{ id: 'NODEJS-SECURITY-v22.14.0', component: 'Node.js Runtime', installedVersion: 'v22.0.0', fixedVersion: 'v22.14.0', severity: 'HIGH', summary: 'Update' }],
+    findings: [{ id: 'NODEJS-SECURITY-v26.2.0', component: 'Node.js Runtime', installedVersion: 'v26.0.0', fixedVersion: 'v26.2.0', severity: 'HIGH', summary: 'Update' }],
     errors: []
   });
 
@@ -247,26 +247,26 @@ test('dual-port isolation, admin setup, key rotation, lockout, maintenance 503, 
 
 test('CVE monitor detects newer Node.js security release and recommends shutdown & update', async () => {
   const index = [
-    { version: 'v22.14.0', date: '2026-02-10', security: true },
-    { version: 'v22.13.1', date: '2026-01-21', security: true },
-    { version: 'v22.12.0', date: '2025-12-01', security: false }
+    { version: 'v26.4.0', date: '2026-11-18', security: true },
+    { version: 'v26.3.1', date: '2026-10-30', security: true },
+    { version: 'v26.2.0', date: '2026-10-01', security: false }
   ];
 
-  const evalBehind = evaluateNodeSecurityReleases('v22.12.0', index);
+  const evalBehind = evaluateNodeSecurityReleases('v26.2.0', index);
   assert.equal(evalBehind.behindSecurityRelease, true);
-  assert.equal(evalBehind.latestSecurityVersion, 'v22.14.0');
+  assert.equal(evalBehind.latestSecurityVersion, 'v26.4.0');
   assert.equal(evalBehind.missedSecurityReleaseCount, 2);
 
-  const evalCurrent = evaluateNodeSecurityReleases('v22.14.0', index);
+  const evalCurrent = evaluateNodeSecurityReleases('v26.4.0', index);
   assert.equal(evalCurrent.behindSecurityRelease, false);
 
   const report = await runCveSecurityScan({
-    nodeVersion: 'v22.12.0',
+    nodeVersion: 'v26.2.0',
     fetchFn: async () => index
   });
   assert.equal(report.recommendedAction, 'SHUTDOWN_AND_UPDATE');
   assert.equal(report.findings.length, 1);
-  assert.equal(report.findings[0].fixedVersion, 'v22.14.0');
+  assert.equal(report.findings[0].fixedVersion, 'v26.4.0');
 });
 
 test('admin catalog CRUD, phone temp task promotion, and cross-device delta sync', async () => {
